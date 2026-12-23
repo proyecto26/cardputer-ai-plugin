@@ -57,7 +57,7 @@ to size 4 for cross-room readability.
     y=42       queue line  ("Q: Nrun Nwait Ntot")
     y=58       tokens line ("Today: N,NNN tok")
     y=74       status msg (if hb["msg"] is set)
-    y=90..108  prompt box (when a permission is pending)
+    y=21..110  permission prompt, instead of all of the above
     y=112..134 hint strip (Y once / N deny / Q exit columns)
 
   Passkey overlay (during BLE pairing, layered over main):
@@ -112,6 +112,9 @@ _MODES = {
 }
 _ROTATE_MS = 40_000
 
+_READ_MS = 700        # a prompt must be on screen this long before Y works
+_PROMPT_ROWS = 5
+
 
 def _right(y: int, pad: int, text: str) -> int:
     """Cursor X so `text` ends `pad` px from the right edge."""
@@ -138,6 +141,10 @@ class BuddyUI:
         self._unpair_prompt = False
         self._connection_state = "advertising"
         self._prompt = None
+        self._new_prompt = None
+        self._answered = None      # id of the prompt that got its answer
+        self._prompt_fits = False
+        self._prompt_since = 0
         self._identity_name = "Buddy"
         self._identity_owner = ""
         self._mode = "idle"
@@ -168,7 +175,7 @@ class BuddyUI:
         self._connection_state = state
         self._draw_header()
         if state in ("advertising", "disconnected"):
-            self._prompt = None
+            self._prompt = self._new_prompt = None
             self._last = {}
         self._draw_main()
         self.restore_button_hints()
@@ -219,13 +226,18 @@ class BuddyUI:
         """Main-loop work: apply heartbeats, step the pet, play sounds."""
         if self._dirty:
             self._dirty = False
-            prev_pending = bool(self._prompt)
-            self._prompt = getattr(self, "_new_prompt", None)
-            if bool(self._prompt) != prev_pending:
+            new = self._new_prompt
+            if new and new["id"] == self._answered:
+                new = None
+            changed = new != self._prompt
+            self._prompt = new
+            if changed:
                 if self._player:
                     self._player.hide()
                 self._draw_main()
                 self.restore_button_hints()
+            elif self._prompt:
+                pass  # already on screen
             elif self._connection_state not in ("advertising", "disconnected") and self._passkey is None and not self._unpair_prompt:
                 self._draw_connected_main()
         if self._sound:
@@ -254,6 +266,22 @@ class BuddyUI:
         # The pet layout has no footer row; approvals live in the
         # status ack for the host instead.
         return
+
+    def shown_prompt(self):
+        """The permission prompt on screen, or None."""
+        p = self._prompt
+        if self._unpair_prompt or self._passkey is not None or (p and p["id"] == self._answered):
+            return None
+        return p
+
+    def can_approve(self) -> bool:
+        """Whether all of the prompt is visible, and has been for a moment
+        (a key meant for something else must not approve it)."""
+        return self._prompt_fits and time.ticks_diff(time.ticks_ms(), self._prompt_since) > _READ_MS
+
+    def prompt_answered(self):
+        self._answered = self._prompt["id"] if self._prompt else None
+        self._dirty = True
 
     def flash_decision(self, decision: str):
         color = GREEN if decision == "once" else RED
@@ -310,7 +338,8 @@ class BuddyUI:
         # 3-column layout. Measured widths on DejaVu9: 38/39/34 px.
         # Left-aligned columns at x=8/96/right-aligned-8 give the
         # eye a clear "approve / deny / back" reading order.
-        _LCD.drawString("Y once", 8, 117)
+        if self._prompt is None or self._prompt_fits:
+            _LCD.drawString("Y once", 8, 117)
         _LCD.drawString("N deny", 96, 117)
         q = "Q exit"
         _LCD.drawString(q, _right(117, 8, q), 117)
@@ -459,6 +488,9 @@ class BuddyUI:
             y += 15
 
     def _draw_text_main(self):
+        if self._prompt:
+            self._draw_prompt(self._prompt)
+            return
         self._draw_identity()
         hb = self._last
         _LCD.setTextSize(1)
@@ -478,38 +510,38 @@ class BuddyUI:
         while _LCD.textWidth(tok_line) > _W - 12 and len(tok_line) > 1:
             tok_line = tok_line[:-1]
         _LCD.drawString(tok_line, 6, 58)
-        # When a prompt is active the prompt box takes over the lower
-        # third of the panel — skip the generic msg line so they don't
-        # overlap. When no prompt is pending, msg fills the same row.
-        if self._prompt:
-            self._draw_prompt_box(self._prompt)
-        else:
-            msg = hb.get("msg", "")
-            if msg:
-                _LCD.setTextColor(GRAY_MID, BLACK)
-                while _LCD.textWidth(msg) > _W - 12 and len(msg) > 1:
-                    msg = msg[:-1]
-                _LCD.drawString(msg, 6, 74)
+        msg = hb.get("msg", "")
+        if msg:
+            _LCD.setTextColor(GRAY_MID, BLACK)
+            _LCD.drawString(self._fit(msg, _W - 12), 6, 74)
 
-    def _draw_prompt_box(self, prompt: dict):
-        # Orange-bordered box for the pending permission. y=74..109
-        # gives us 35 px of height — two 10-px text rows with a 4-px
-        # top gap, 2-px inter-row gap, and 2-px bottom gap. That's
-        # enough breathing room to render cleanly without touching
-        # either the tokens line at y=58..68 or the hint strip
-        # hairline at y=111.
-        _LCD.drawRect(3, 74, _W - 6, 35, ORANGE)
+    def _draw_prompt(self, prompt: dict):
+        """The whole panel for the prompt: approving something that was
+        cut off is worse than not being able to approve it here."""
+        _LCD.fillRect(0, 21, _W, 90, BLACK)
         _LCD.setTextSize(1)
+        title = "Allow " + prompt["tool"] + "?"
+        rest, rows = prompt["hint"], []
+        while rest and len(rows) <= _PROMPT_ROWS:
+            n = 1
+            while n < len(rest) and _LCD.textWidth(rest[: n + 1]) <= _W - 12:
+                n += 1
+            rows.append(rest[:n])
+            rest = rest[n:]
+        self._prompt_fits = len(rows) <= _PROMPT_ROWS and _LCD.textWidth(title) <= _W - 12
+        self._prompt_since = time.ticks_ms()
         _LCD.setTextColor(ORANGE, BLACK)
-        tool_line = "PERM: " + prompt.get("tool", "?")
-        while _LCD.textWidth(tool_line) > _W - 14 and len(tool_line) > 1:
-            tool_line = tool_line[:-1]
-        _LCD.drawString(tool_line, 7, 78)
-        hint = prompt.get("hint", "")
+        _LCD.drawString(self._fit(title, _W - 12), 6, 24)
         _LCD.setTextColor(CREAM, BLACK)
-        while _LCD.textWidth(hint) > _W - 14 and len(hint) > 1:
-            hint = hint[:-1]
-        _LCD.drawString(hint, 7, 94)
+        if not self._prompt_fits:
+            rows = rows[: _PROMPT_ROWS - 1]
+        y = 40
+        for row in rows:
+            _LCD.drawString(row, 6, y)
+            y += 14
+        if not self._prompt_fits:
+            _LCD.setTextColor(RED, BLACK)
+            _LCD.drawString("Too long: answer in the terminal", 6, y)
 
     def _draw_unpair_overlay(self):
         if not self._unpair_prompt:
@@ -544,27 +576,6 @@ class BuddyUI:
         _LCD.setTextSize(1)
         _LCD.setTextColor(GRAY_MID, BLACK)
         _LCD.drawString("type it into Claude", 6, 96)
-
-    def _unused_footer(self, stats: dict, battery: dict):
-        # Thin stats line between main panel and hint strip, only in
-        # the connected layout. y=96..110 (14 tall) holds one 10-px row.
-        _LCD.fillRect(0, 96, _W, 15, BLACK)
-        _LCD.setTextSize(1)
-        _LCD.setTextColor(GRAY_MID, BLACK)
-        left = "Lv.{} a:{} d:{}".format(
-            stats.get("lvl", 0),
-            stats.get("appr", 0),
-            stats.get("deny", 0),
-        )
-        _LCD.drawString(left, 6, 98)
-        pct = max(0, min(100, battery.get("pct", 0)))
-        label = "{}%".format(pct)
-        _LCD.setTextColor(CREAM, BLACK)
-        # Right-aligned with 6 px of padding — and critically,
-        # computed from textWidth, not a char-count estimate, so
-        # proportional-font surprises (e.g. '%' being 8 px wide)
-        # don't push the label off-screen and trigger a line wrap.
-        _LCD.drawString(label, _right(98, 6, label), 98)
 
     def _redraw_chrome(self):
         _LCD.fillScreen(BLACK)

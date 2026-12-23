@@ -1,5 +1,7 @@
 # Claude Buddy BLE protocol — reference
 
+<!-- Modified by Proyecto 26 (2026) from the Apache-2.0 "m5stack" bundle; see NOTICE. -->
+
 This file documents the wire format the device implements. The
 upstream specification lives with the Claude Desktop Buddy
 implementation in Claude.app's Developer menu; if the host side
@@ -33,6 +35,12 @@ layer:
   `file_end`, and `char_end` always return
   `{"ack":"<cmd>","ok":false,"err":"file push disabled on unauthenticated link"}`.
   Re-enabled when the link gains real authentication.
+- **Answers to permission prompts are signed** when the device has
+  `/flash/buddy_key`, 32 random bytes in hex that `buddy.py pair`
+  shares over USB. See "Permission signature" below. Our bridge
+  ignores unsigned answers; Claude Desktop ignores the extra field.
+- **Input is bounded.** Lines over 4 KB are dropped, and heartbeat
+  fields with the wrong type are replaced with empty values.
 - **`unpair` requires on-device confirmation.** The device shows a
   confirmation overlay and waits up to 30 s for a Y/N press from the
   physical keyboard before performing the wipe. See the table below
@@ -86,9 +94,20 @@ the device updates its UI silently.
 | Shape | When |
 | ----- | ---- |
 | `{"cmd":"hello","name":..,"owner":..,"version":...}` | Once, right after the connection state advances to "encrypted" (or its dummy equivalent on builds without encryption). |
-| `{"cmd":"permission","id":"<prompt id>","decision":"once" \| "deny"}` | On Y/N keypress while a permission prompt is pending. |
+| `{"cmd":"permission","id":"<prompt id>","decision":"once" \| "deny","mac":"<hex>"}` | On Y/N keypress while a permission prompt is on screen. `mac` only when a key is stored. |
 | `{"ack":"status","name":..,"sec":<bool>,"bat":{...},"sys":{...},"stats":{...}}` | In response to `status`. `sec` reflects actual GATT encryption state; `false` on UIFlow 2.0. |
 | `{"ack":"<cmd>","ok":bool,...}` | Generic ack for name/owner/char_*. |
+
+### Permission signature
+
+`mac` is the hex HMAC-SHA256, with the shared key, of these strings
+joined with `\n`: prompt id, decision, `tool` and `hint` exactly as they
+were received. The host compares it with the prompt it sent, so an answer
+only counts if the device showed the same text. Prompt ids are random and
+used once, which rules out replays.
+
+"once" is refused on the device until the prompt has been on screen for
+0.7 s, and always when it did not fit.
 
 ### Unpair ack shapes
 

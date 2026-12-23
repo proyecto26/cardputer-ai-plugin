@@ -28,11 +28,17 @@ to tag heartbeats explicitly (it doesn't in the reference). Any other
 unknown message is logged and ignored rather than crashing.
 """
 
+import binascii
+import hashlib
 import json
 import time
 
 
 FIRMWARE_VERSION = "m5buddy-0.1"
+
+# Shared with the computer over USB by `buddy.py pair`. It signs the
+# answers to permission prompts, because the BLE link proves nothing.
+_KEY_PATH = "/flash/buddy_key"
 
 _HEARTBEAT_FIELDS = ("total", "running", "waiting", "tokens", "tokens_today", "entries")
 
@@ -44,18 +50,56 @@ _HEARTBEAT_FIELDS = ("total", "running", "waiting", "tokens", "tokens_today", "e
 _UNPAIR_CONFIRM_TIMEOUT_MS = 30_000
 
 
+def _load_key():
+    try:
+        with open(_KEY_PATH) as f:
+            key = binascii.unhexlify(f.read().strip())
+        return key if len(key) == 32 else None
+    except (OSError, ValueError):
+        return None
+
+
+def sign(key: bytes, *parts) -> str:
+    """HMAC-SHA256 of the parts, as hex. MicroPython has no hmac module."""
+    msg = "\n".join(parts).encode("utf-8")
+    key = key + bytes(64 - len(key))
+    inner = hashlib.sha256(bytes(b ^ 0x36 for b in key) + msg).digest()
+    return binascii.hexlify(hashlib.sha256(bytes(b ^ 0x5C for b in key) + inner).digest()).decode()
+
+
+def _text(v, limit: int) -> str:
+    return v[:limit] if isinstance(v, str) else ""
+
+
+def clean_heartbeat(hb: dict) -> dict:
+    """Only the fields the UI draws, with the types it expects. The sender
+    is not authenticated, and a wrong type would stop the main loop."""
+    out = {}
+    for k in ("total", "running", "waiting", "tokens_today"):
+        v = hb.get(k)
+        out[k] = v if type(v) is int and 0 <= v < 1 << 40 else 0
+    for k in ("msg", "project", "mode"):
+        out[k] = _text(hb.get(k), 120)
+    p = hb.get("prompt")
+    if isinstance(p, dict) and _text(p.get("id"), 80):
+        out["prompt"] = {
+            "id": _text(p.get("id"), 80),
+            "tool": _text(p.get("tool"), 40),
+            "hint": _text(p.get("hint"), 400),
+        }
+    return out
+
+
 class BuddyProtocol:
     """Wire-format bridge between the BLE transport and app state."""
 
-    def __init__(self, state, ui, chars, ble, battery_reader, permission_pending=None):
+    def __init__(self, state, ui, chars, ble, battery_reader):
         self.state = state
         self.ui = ui
         self.chars = chars
         self.ble = ble
         self._battery = battery_reader
-        # Tracks the currently-displayed prompt so button handlers know
-        # which id to answer. None means "nothing pending".
-        self._pending = permission_pending or {"id": None, "tool": None, "hint": None}
+        self._key = _load_key()
         self._boot_ms = time.ticks_ms()
         # Unpair confirmation state. _unpair_pending_ms == 0 means
         # nothing pending; nonzero is the time.ticks_ms() when the
@@ -80,7 +124,7 @@ class BuddyProtocol:
             self._send(self._build_status_ack())
             return
         if cmd == "name":
-            new = msg.get("name", "").strip()
+            new = _text(msg.get("name"), 32).strip()
             if new:
                 self.state.set_name(new)
                 self.ui.update_identity(self.state.name, self.state.owner)
@@ -90,7 +134,7 @@ class BuddyProtocol:
             # The desktop sends {"cmd":"owner","name":"Felix"}
             # (REFERENCE.md in claude-desktop-buddy); older builds of
             # this bundle expected an "owner" key, so accept both.
-            self.state.set_owner((msg.get("name") or msg.get("owner") or "").strip())
+            self.state.set_owner(_text(msg.get("name") or msg.get("owner"), 32).strip())
             self.ui.update_identity(self.state.name, self.state.owner)
             self._send({"ack": "owner", "ok": True, "owner": self.state.owner})
             return
@@ -119,7 +163,7 @@ class BuddyProtocol:
 
         # No "cmd" field → treat as heartbeat if it looks like one.
         if any(k in msg for k in _HEARTBEAT_FIELDS) or "prompt" in msg:
-            self._on_heartbeat(msg)
+            self.ui.update_heartbeat(clean_heartbeat(msg))
             return
 
         # The desktop sends periodic {"time": <epoch>} ticks so the device
@@ -140,20 +184,6 @@ class BuddyProtocol:
             return
 
         print("buddy_protocol: unclassified msg, keys:", list(msg.keys()))
-
-    def _on_heartbeat(self, hb: dict) -> None:
-        self.ui.update_heartbeat(hb)
-        prompt = hb.get("prompt")
-        if prompt and prompt.get("id"):
-            self._pending = {
-                "id": prompt.get("id"),
-                "tool": prompt.get("tool"),
-                "hint": prompt.get("hint"),
-            }
-        elif self._pending.get("id") is not None:
-            # Desktop cleared the prompt — forget it so buttons don't
-            # answer a stale id next time someone taps A.
-            self._pending = {"id": None, "tool": None, "hint": None}
 
     # ----- outbound
 
@@ -177,25 +207,27 @@ class BuddyProtocol:
         return self.ble.send_line(line)
 
     def send_permission(self, decision: str) -> bool:
-        """Answer the currently-displayed prompt with 'once' or 'deny'.
+        """Answer the prompt ON SCREEN with 'once' or 'deny'.
 
-        Returns True if a prompt was pending and the answer was queued.
-        False if there's nothing to answer — callers can use this to
-        suppress the audible click for no-op button presses.
+        Not the latest one received: that may not be drawn yet, and Y has
+        to mean "yes to what I just read". Returns False if there is
+        nothing to answer, so callers can say so.
         """
-        pid = self._pending.get("id")
-        if not pid:
+        prompt = self.ui.shown_prompt()
+        if prompt is None:
             return False
-        self._send({"cmd": "permission", "id": pid, "decision": decision})
+        if decision == "once" and not self.ui.can_approve():
+            self.ui.flash_toast("Read it first, or use the terminal")
+            return True
+        msg = {"cmd": "permission", "id": prompt["id"], "decision": decision}
+        if self._key:
+            # Signing the text too proves which text was on this screen.
+            msg["mac"] = sign(self._key, prompt["id"], decision, prompt["tool"], prompt["hint"])
+        self._send(msg)
         self.state.record_decision(decision)
+        self.ui.prompt_answered()
         self.ui.flash_decision(decision)
-        # Clear pending immediately; if the host still wants an answer
-        # it'll re-advertise in the next heartbeat.
-        self._pending = {"id": None, "tool": None, "hint": None}
         return True
-
-    def has_pending(self) -> bool:
-        return self._pending.get("id") is not None
 
     def unpair_pending(self) -> bool:
         """True iff a host-issued unpair is awaiting on-device Y/N.

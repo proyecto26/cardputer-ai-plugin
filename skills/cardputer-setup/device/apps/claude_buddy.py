@@ -356,7 +356,11 @@ def run():
 
             # Heartbeat redraws, pet frames and chimes happen here,
             # outside BLE-callback context.
-            ui.tick()
+            try:
+                ui.tick()
+            except Exception as e:
+                # A drawing error must not end the app (and the link).
+                print("claude_buddy: ui:", repr(e))
 
             # 40 ms matches buddy_app.py — fast enough for responsive
             # key handling, slow enough that the BLE IRQ gets plenty

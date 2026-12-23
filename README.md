@@ -74,7 +74,7 @@ Or call the skills directly:
 | | |
 |---|---|
 | **Claude Buddy** | Working, needs you, done and winner modes, with animations and sounds, across all your open sessions. |
-| **Approve from the device** | Optional: answer permission prompts with Y / N on the Cardputer's keyboard. |
+| **Approve from the device** | Optional: answer permission prompts with Y / N on the Cardputer's keyboard, with signed answers. |
 | **Sat Globe** | The GPS satellites you receive, around a rotating globe, and the live position of the ISS. Uses the Cap LoRa-1262's GPS. |
 | **More apps** | GPS Hello, Snake, a keyboard and screen demo, and a gallery of the animations. |
 | **Your own pet** | Convert your GIFs, videos or animated SVGs into clips that replace the bundled ones. |
@@ -97,6 +97,7 @@ python3 skills/cardputer-setup/scripts/set_wifi.py --ssid "My network"
 # buddy
 python3 skills/cardputer-buddy/scripts/buddy.py start
 python3 skills/cardputer-buddy/scripts/buddy.py demo
+python3 skills/cardputer-buddy/scripts/buddy.py pair                          # by USB, to use start --approve
 python3 skills/cardputer-buddy/scripts/buddy.py stop
 
 # your apps
@@ -116,10 +117,11 @@ Only the Cardputer-Adv has been tested. The original Cardputer needs `--variant 
 ## Security and privacy
 
 - **The Bluetooth link is not encrypted.** UIFlow's firmware has no pairing. By default only tool names,
-  short file paths, command descriptions, the project folder name and token counts are sent; never your
-  prompts, command lines or file contents.
-- **Approvals are off by default.** With `--approve` the full command is sent to the device, and someone
-  nearby who imitates it could answer for you.
+  short file paths, command descriptions, program names, the project folder name and token counts are
+  sent; never your prompts, command lines or file contents.
+- **Approvals are off by default.** They need a key shared once over USB (`buddy.py pair`): the device
+  signs each answer with the text it showed, and anything that does not fit on its screen is left to
+  the terminal. With `--approve` the full command does travel over the air, readable by someone nearby.
 - **WiFi passwords** go straight to the device and are stored there in plain text. They are never written
   to your computer.
 - The hooks do nothing unless you started the bridge, and it only listens on a socket that belongs to

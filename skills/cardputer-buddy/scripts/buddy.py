@@ -3,6 +3,7 @@
 
     python3 buddy.py start [--owner NAME] [--win-after S] [--approve [--wait S]]
     python3 buddy.py start --forget          # pair with a different Cardputer
+    python3 buddy.py pair [--port PORT]      # once, by USB, before using --approve
     python3 buddy.py status
     python3 buddy.py demo                    # walk the pet through every mode
     python3 buddy.py logs [-n 40]
@@ -95,6 +96,17 @@ def start(args, extra):
     return 0
 
 
+def pair(port):
+    script = Path(__file__).resolve().parents[2] / "cardputer-setup" / "scripts" / "pair_buddy.py"
+    if not script.is_file():
+        print("install the cardputer-setup skill next to this one", file=sys.stderr)
+        return 1
+    code = subprocess.call([sys.executable, str(script)] + (["--port", port] if port else []))
+    if code == 0 and talk({"op": "status"}):
+        print("restart the bridge to use the new key: buddy.py stop, then start --approve")
+    return code
+
+
 def stop():
     try:
         pid = int(PID.read_text())
@@ -150,6 +162,8 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("start", help="start the bridge in the background; other options go to buddy_bridge.py")
     p.add_argument("--timeout", type=float, default=60, help="seconds to wait for the first connection")
+    p = sub.add_parser("pair", help="share a key with the Cardputer over USB, needed for --approve")
+    p.add_argument("--port")
     sub.add_parser("stop")
     sub.add_parser("status")
     sub.add_parser("demo")
@@ -163,6 +177,8 @@ def main():
         return 1
     if args.cmd == "start":
         return start(args, extra)
+    if args.cmd == "pair":
+        return pair(args.port)
     if args.cmd == "stop":
         return stop()
     if args.cmd == "demo":

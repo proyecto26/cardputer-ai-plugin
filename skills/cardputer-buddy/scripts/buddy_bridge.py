@@ -20,7 +20,9 @@ Usually started through `buddy.py start`. Directly:
 The Bluetooth link is not encrypted (UIFlow has no pairing), so by
 default the device is only told what kind of thing is happening: tool
 names, short file paths and command descriptions, never prompts, command
-lines or file contents. --approve has to show the full command.
+lines or file contents. --approve has to send the full command, and only
+accepts answers signed with the key that `buddy.py pair` stores on both
+sides over USB. What cannot be shown in full is left to the terminal.
 
 Only this user can reach the socket (~/.claude-buddy, mode 0700), and
 the bridge only connects to the device it pinned the first time.
@@ -29,9 +31,13 @@ the bridge only connects to the device it pinned the first time.
 import argparse
 import asyncio
 import datetime as dt
+import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
+import shlex
 import signal
 import socket
 import sys
@@ -47,6 +53,7 @@ NUS_TX = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"  # device notifies here
 HOME = Path(os.environ.get("CLAUDE_BUDDY_HOME", Path.home() / ".claude-buddy"))
 SOCK_PATH = HOME / "bridge.sock"
 STATE_PATH = HOME / "bridge.json"
+KEY_PATH = HOME / "device_key"  # written by pair_buddy.py, also on the device
 
 KEEPALIVE_S = 10          # REFERENCE.md: keepalive every 10 s
 STATUS_POLL_S = 30        # device stats, for the log only
@@ -55,6 +62,8 @@ MAX_ENTRIES = 5
 CELEBRATE_S = 8           # how long the pet celebrates a finished turn
 ATTN_TYPES = ("permission_prompt", "elicitation_dialog")
 MAX_HINT = 90
+MAX_PROMPT = 170          # about what fits on the screen; the device checks again
+MAX_LINE = 8192
 WRITE_CHUNK = 180         # stay under the usual negotiated MTU
 
 
@@ -85,13 +94,10 @@ def _clip(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def tool_hint(tool: str, inp: dict, full: bool = False) -> str:
-    """One short line describing a tool call.
-
-    full=True is for a permission prompt, where the person needs the exact
-    command. Otherwise leave out anything that could hold a secret: a Bash
-    call shows its description or program name, a URL only its host.
-    """
+def tool_hint(inp: dict) -> str:
+    """One short line about a tool call for the status screen, leaving out
+    anything that could hold a secret: a Bash call shows its description or
+    program name, a URL only its host."""
     if not isinstance(inp, dict):
         return ""
 
@@ -102,21 +108,58 @@ def tool_hint(tool: str, inp: dict, full: bool = False) -> str:
     for key in ("file_path", "notebook_path", "path"):
         if text(key):
             return _clip(_short_path(text(key)), MAX_HINT)
-    if text("command"):
-        if full:
-            return _clip(text("command"), MAX_HINT)
-        words = [w for w in text("command").split() if "=" not in w]
-        return _clip(text("description") or (Path(words[0]).name if words else ""), MAX_HINT)
-    if text("url"):
-        return _clip(text("url") if full else (urlsplit(text("url")).hostname or ""), MAX_HINT)
     if text("description"):
         return _clip(text("description"), MAX_HINT)
-    if full:
-        for key in ("pattern", "query", "prompt"):
-            if text(key):
-                return _clip(text(key), MAX_HINT)
-        return _clip(json.dumps(inp, separators=(",", ":")), MAX_HINT) if inp else ""
+    if text("command"):
+        return _program(text("command"))
+    if text("url"):
+        try:
+            return _clip(urlsplit(text("url")).hostname or "", MAX_HINT)
+        except ValueError:
+            return ""
     return ""
+
+
+def _program(command: str) -> str:
+    """The program a shell command starts with, or "" when unsure."""
+    try:
+        words = shlex.split(command)
+    except ValueError:  # cut in the middle of a quote
+        return ""
+    while words and re.match(r"[A-Za-z_][A-Za-z0-9_]*=", words[0]):
+        words.pop(0)
+    name = words[0].rsplit("/", 1)[-1] if words else ""
+    return name if re.fullmatch(r"[A-Za-z0-9._+-]{1,24}", name) else ""
+
+
+def prompt_text(inp) -> "str | None":
+    """Everything a tool call would do, for approving it on the device, or
+    None when that cannot be shown there: then the terminal asks.
+
+    Only plain ASCII passes: line breaks, invisible or look-alike characters
+    could make the small screen show something other than what runs.
+    """
+    if not isinstance(inp, dict):
+        return None
+    if set(inp) <= {"command", "description", "timeout"} and isinstance(inp.get("command"), str):
+        text = inp["command"]
+    elif inp:
+        text = json.dumps(inp)  # also escapes anything unusual, so it shows
+    else:
+        text = "(no arguments)"
+    return text if len(text) <= MAX_PROMPT and re.fullmatch(r"[ -~]+", text) else None
+
+
+def load_key() -> "bytes | None":
+    try:
+        key = bytes.fromhex(KEY_PATH.read_text().strip())
+    except (OSError, ValueError):
+        return None
+    return key if len(key) == 32 else None
+
+
+def sign(key: bytes, *parts: str) -> str:
+    return hmac.new(key, "\n".join(parts).encode(), hashlib.sha256).hexdigest()
 
 
 def _short_path(p: str) -> str:
@@ -133,7 +176,9 @@ def _dur(s: float) -> str:
 
 
 def _call_key(ev: dict) -> str:
-    return (ev.get("tool_name") or "") + json.dumps(ev.get("tool_input") or {}, sort_keys=True)
+    # Cut like buddy_hook.py does, so a request and its later result match.
+    inp = {k: v[:300] for k, v in (ev.get("tool_input") or {}).items() if isinstance(v, str)}
+    return (ev.get("tool_name") or "") + json.dumps(inp, sort_keys=True)
 
 
 class Tokens:
@@ -209,6 +254,7 @@ class Tokens:
 class Bridge:
     def __init__(self, args):
         self.args = args
+        self.key = load_key()
         self.persist = _load_state()
         self.tokens = Tokens(self.persist)
         self.sessions = {}            # session_id -> dict(state, last, cwd)
@@ -299,12 +345,12 @@ class Bridge:
         elif name == "PreToolUse":
             self._touch(sid, "running", cwd)
             tool = ev.get("tool_name", "?")
-            hint = tool_hint(tool, ev.get("tool_input") or {})
+            hint = tool_hint(ev.get("tool_input") or {})
             self.msg = tool + (": " + hint if hint else "")
         elif name == "PostToolUse":
             self._touch(sid, "running", cwd)
             tool = ev.get("tool_name", "?")
-            self._entry(tool + " " + tool_hint(tool, ev.get("tool_input") or {}))
+            self._entry(tool + " " + tool_hint(ev.get("tool_input") or {}))
             # The same call ran, so it was answered somewhere else.
             self._drop_session_prompts(sid, _call_key(ev))
         elif name in ("Stop", "SubagentStop"):
@@ -346,15 +392,19 @@ class Bridge:
 
     async def ask(self, ev: dict, timeout: float):
         """Show a permission prompt on the device; return 'once', 'deny' or None."""
-        if not self.args.approve or not self.connected.is_set():
+        if not self.args.approve or not self.key or not self.connected.is_set():
+            return None
+        text = prompt_text(ev.get("tool_input"))
+        if text is None or not re.fullmatch(r"[ -~]{1,24}", ev.get("tool_name", "")):
+            log("prompt for", repr(ev.get("tool_name")), "cannot be shown in full; left to the terminal")
             return None
         sid = ev.get("session_id", "")
-        tool = ev.get("tool_name", "?")
+        tool = ev["tool_name"]
         pid = "req_" + secrets.token_hex(8)
         fut = asyncio.get_running_loop().create_future()
         self.prompts[pid] = {
-            "tool": _clip(tool, 24),
-            "hint": tool_hint(tool, ev.get("tool_input") or {}, full=True),
+            "tool": tool,
+            "hint": text,
             "future": fut,
             "session": sid,
             "key": _call_key(ev),
@@ -362,7 +412,7 @@ class Bridge:
         self.order.append(pid)
         self._touch(sid, "waiting", ev.get("cwd", ""))
         self.changed.set()
-        log("prompt", pid, tool, self.prompts[pid]["hint"])
+        log("prompt", pid, tool)
         try:
             return await asyncio.wait_for(asyncio.shield(fut), timeout)
         except asyncio.TimeoutError:
@@ -432,26 +482,35 @@ class Bridge:
             line, self._rx_buf = self._rx_buf.split(b"\n", 1)
             if line.strip():
                 self._on_device_line(line)
+        if len(self._rx_buf) > MAX_LINE:
+            self._rx_buf = b""
 
     def _on_device_line(self, line: bytes):
         try:
             msg = json.loads(line)
         except ValueError:
-            log("device sent non-JSON:", line[:80])
+            msg = None
+        if not isinstance(msg, dict):
+            log("device sent something else:", line[:80])
             return
         if msg.get("cmd") == "permission":
             pid, decision = msg.get("id"), msg.get("decision")
-            if pid in self.prompts and decision in ("once", "deny"):
+            p = self.prompts.get(pid) if isinstance(pid, str) else None
+            if p is None or decision not in ("once", "deny"):
+                log("ignored an answer to an unknown prompt")
+            elif not hmac.compare_digest(sign(self.key, pid, decision, p["tool"], p["hint"]).encode(),
+                                         str(msg.get("mac")).encode()):
+                # Not our Cardputer, another key, or it showed other text.
+                log("IGNORED an answer with a wrong signature for", pid, "(run buddy.py pair again?)")
+            else:
                 log("device answered", pid, decision)
                 self._finish(pid, decision)
-            else:
-                log("ignored permission for unknown id", pid)
         elif msg.get("cmd") == "hello":
-            log("device hello:", msg.get("name"), msg.get("version"))
+            log("device hello:", repr(msg.get("name")), repr(msg.get("version")))
         elif msg.get("ack") == "status":
             self.device_status = msg.get("data") or msg
         elif msg.get("ack"):
-            log("ack", msg.get("ack"), "ok" if msg.get("ok") else msg)
+            log("ack", repr(msg.get("ack")), "ok" if msg.get("ok") else msg)
 
     async def _find_device(self):
         from bleak import BleakScanner
@@ -584,6 +643,8 @@ def main():
         probe.close()
 
     bridge = Bridge(args)
+    if args.approve and not bridge.key:
+        sys.exit("--approve needs a shared key: connect the Cardputer by USB and run  buddy.py pair")
     loop = asyncio.new_event_loop()
 
     def _stop(*_):

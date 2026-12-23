@@ -85,6 +85,9 @@ _TX_CHAR = (NUS_TX_UUID, _FLAG_READ | _FLAG_NOTIFY)
 _NUS = (NUS_SERVICE_UUID, (_RX_CHAR, _TX_CHAR))
 
 
+_MAX_LINE = 4096
+
+
 def _mac_suffix(mac_bytes: bytes) -> str:
     """Return uppercase hex of the last 3 MAC bytes, no separators.
 
@@ -234,6 +237,7 @@ class BuddyBLE:
         stack = _ensure_stack(name_prefix)
         self._ble = stack["ble"]
         self._rx_h = stack["rx"]
+        self._rx_skip = False
         self._tx_h = stack["tx"]
         self._name = stack["name"]
         self._pairing_supported = stack["pairing"]
@@ -319,12 +323,14 @@ class BuddyBLE:
             self._conn = conn
             self._encrypted = False
             self._rx_buf = bytearray()
+            self._rx_skip = False
             self._on_state("connected")
 
         elif event == _IRQ_CENTRAL_DISCONNECT:
             self._conn = None
             self._encrypted = False
             self._rx_buf = bytearray()
+            self._rx_skip = False
             self._current_passkey = None
             self._on_state("disconnected")
             # Defer re-advertising out of IRQ context. NimBLE on ESP32
@@ -372,6 +378,11 @@ class BuddyBLE:
             conn, handle = data
             if handle == self._rx_h:
                 self._rx_buf += self._ble.gatts_read(self._rx_h)
+                # Anyone in range can write here. Without a limit, a line
+                # that never ends would eat the whole heap.
+                if len(self._rx_buf) > _MAX_LINE and self._rx_buf.find(b"\n") < 0:
+                    self._rx_buf = bytearray()
+                    self._rx_skip = True
                 # Split on newline, hand each completed line upstream.
                 # Partial trailing data stays in the buffer.
                 while True:
@@ -383,6 +394,9 @@ class BuddyBLE:
                     # so we rebuild with a slice copy. Same cost in
                     # practice since JSON lines are short and rare.
                     self._rx_buf = bytearray(self._rx_buf[nl + 1:])
+                    if self._rx_skip:  # the tail of a line that was too long
+                        self._rx_skip = False
+                        continue
                     try:
                         self._on_line(line)
                     except Exception as e:

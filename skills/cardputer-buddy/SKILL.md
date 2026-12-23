@@ -14,6 +14,7 @@ first time. Run the commands from this skill's `scripts/` folder:
 
 ```bash
 python3 buddy.py start      # --owner NAME, --win-after SECONDS, --approve, --forget
+python3 buddy.py pair       # once, by USB, before using --approve
 python3 buddy.py status
 python3 buddy.py demo       # shows each mode for a few seconds
 python3 buddy.py logs
@@ -54,15 +55,25 @@ sent twice.
 
 ## Answering permission prompts
 
-Off by default. `start --approve` also shows each permission prompt on the Cardputer, where Y allows it
-once and N denies it. Without an answer in 30 s (`--wait`, up to 110) the normal prompt appears in the
-terminal. It has no effect in sessions that skip permissions, because Claude Code never asks there.
+Off by default. To turn it on, once per Cardputer:
 
-Tell the user this before turning it on: **the Bluetooth link is not encrypted or authenticated**, a
-limit of UIFlow's firmware. With `--approve`, the full command travels over the air, and someone nearby
-who imitates the device could answer for the user. Without it, only tool names, short file paths,
-command descriptions, the project folder name and token counts are sent; never prompts, command lines
-or file contents.
+1. Connect it by USB and run `python3 buddy.py pair`. It stores a shared key on both sides.
+2. `python3 buddy.py stop`, open **claude buddy** again, and `python3 buddy.py start --approve`.
+
+Each permission prompt then takes over the Cardputer's screen, where Y allows it once and N denies it.
+Without an answer in 30 s (`--wait`, up to 110) the normal prompt appears in the terminal. It has no
+effect in sessions that skip permissions, because Claude Code never asks there.
+
+- **Only what fits is approved there.** Long calls, several lines, or unusual characters go straight to
+  the terminal, and the device refuses Y for anything it had to cut.
+- **Answers are signed** with the shared key, together with the text that was on the screen, so another
+  device cannot answer. The log says `wrong signature` when the keys differ: run `pair` again.
+- **The link is still not encrypted**, a limit of UIFlow's firmware. Tell the user before turning this
+  on: with `--approve` the full command travels over the air and someone nearby could read it. Without
+  it, only tool names, short file paths, command descriptions, program names, the project folder name
+  and token counts are sent; never prompts, command lines or file contents.
+- The key is stored in plain text on the device, so whoever has the Cardputer can answer. Run `pair`
+  again if it was lost, which makes the old key useless.
 
 ## Change the pet
 

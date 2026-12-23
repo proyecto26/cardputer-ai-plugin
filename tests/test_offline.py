@@ -99,13 +99,21 @@ class Privacy(unittest.TestCase):
             self.assertEqual(b.snapshot()["project"], "proj")
         asyncio.run(go())
 
-    def test_an_approval_shows_the_real_command(self):
-        self.assertEqual(buddy_bridge.tool_hint("Bash", {"command": "rm -rf build", "description": "Tidy"}, full=True), "rm -rf build")
+    def test_program_name_never_leaks_part_of_an_assignment(self):
+        for cmd, want in ((f'KEY="{SECRET} two" /usr/bin/curl x', "curl"), (f'KEY="{SECRET} two', ""), (f"'{SECRET} x' y", ""),
+                          (f"$(echo {SECRET})", ""), ("git push", "git"), ("", "")):
+            self.assertEqual(buddy_bridge._program(cmd), want, cmd)
 
     def test_hook_drops_long_and_unused_fields(self):
         slim = buddy_hook._slim({"hook_event_name": "PostToolUse", "prompt": "p", "tool_response": {"x": 1},
                                  "tool_input": {"content": "x" * 10_000, "n": 3}})
         self.assertEqual(slim, {"hook_event_name": "PostToolUse", "tool_input": {"content": "x" * 300}})
+
+    def test_hook_passes_a_permission_request_whole_or_not_at_all(self):
+        ev = {"hook_event_name": "PermissionRequest", "tool_input": {"command": "x" * 500, "n": 3}}
+        self.assertEqual(buddy_hook._slim(ev), ev)
+        ev["tool_input"]["command"] *= 10
+        self.assertNotIn("tool_input", buddy_hook._slim(ev))
 
 
 class Modes(unittest.TestCase):
@@ -125,22 +133,131 @@ class Modes(unittest.TestCase):
             self.assertEqual(await ev("Stop"), "win")
         asyncio.run(go())
 
-    def test_prompts_only_reach_the_device_with_approve(self):
+
+class Approvals(unittest.TestCase):
+    EV = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "rm -rf build", "description": "Tidy"}}
+
+    def setUp(self):
+        time.ticks_ms = lambda: self.now  # the MicroPython clock
+        time.ticks_diff = lambda a, b: a - b
+        time.ticks_add = lambda a, b: a + b
+        self.now = 1000
+
+    def device(self, key):
+        """The Cardputer's real protocol and prompt logic, without a screen."""
+        lcd = types.SimpleNamespace(textWidth=lambda t: 7 * len(t), drawString=lambda t, x, y: self.drawn.append(t),
+                                    FONTS=types.SimpleNamespace(DejaVu9=0, DejaVu12=0, DejaVu18=0))
+        for n in ("fillScreen", "fillRect", "setFont", "setTextSize", "setTextColor"):
+            setattr(lcd, n, lambda *a: None)
+        self.drawn = []
+        sys.modules["M5"] = types.SimpleNamespace(Lcd=lcd)
+        sys.modules["pet"] = None
+        sys.path.insert(0, str(DEVICE))
+        import buddy_protocol
+        import buddy_ui_cp
+        buddy_ui_cp._LCD = lcd  # the module is imported only once
+        ui = buddy_ui_cp.BuddyUI()
+        ui.set_connection("encrypted")
+        self.sent = []
+        ble = types.SimpleNamespace(send_line=lambda b: self.sent.append(b) or True)
+        state = types.SimpleNamespace(record_decision=lambda d: None)
+        proto = buddy_protocol.BuddyProtocol(state, ui, None, ble, dict)
+        proto._key = key
+        return proto, ui
+
+    def ready(self, key=b"k" * 32, **kw):
+        b = bridge(approve=True, **kw)
+        b.key = key
+        b.connected.set()
+        return b
+
+    def test_only_with_approve_and_a_key(self):
         async def go():
-            ev = {"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}}
-            b = bridge()
-            b.connected.set()
-            self.assertIsNone(await b.ask(ev, 1))
-            b = bridge(approve=True)
-            b.connected.set()
-            task = asyncio.ensure_future(b.ask(ev, 1))
-            await asyncio.sleep(0)
-            pid = b.snapshot()["prompt"]["id"]
-            b._on_device_line(json.dumps({"cmd": "permission", "id": "req_other", "decision": "once"}).encode())
-            self.assertFalse(task.done())
-            b._on_device_line(json.dumps({"cmd": "permission", "id": pid, "decision": "deny"}).encode())
-            self.assertEqual(await task, "deny")
+            b = self.ready()
+            b.args.approve = False
+            self.assertIsNone(await b.ask(self.EV, 1))
+            self.assertIsNone(await self.ready(key=None).ask(self.EV, 1))
         asyncio.run(go())
+
+    def test_the_device_signs_what_it_showed(self):
+        async def go():
+            for device_key, want in ((b"k" * 32, "once"), (b"x" * 32, None), (None, None)):
+                b = self.ready()
+                proto, ui = self.device(device_key)
+                task = asyncio.ensure_future(b.ask(self.EV, 0.05))
+                await asyncio.sleep(0)
+                proto.on_line(json.dumps(b.snapshot()).encode())
+                self.assertFalse(proto.send_permission("once"))   # received, not drawn yet
+                ui.tick()
+                self.assertIn("rm -rf build", self.drawn)
+                self.assertTrue(proto.send_permission("once"))    # too soon: refused
+                self.assertEqual(self.sent, [])
+                self.now += 1000
+                proto.send_permission("once")
+                b._on_device_line(self.sent[-1])
+                self.assertEqual(await task, want)
+                self.assertFalse(proto.send_permission("once"))   # answered: nothing left to press
+        asyncio.run(go())
+
+    def test_forged_answers_are_ignored(self):
+        async def go():
+            b = self.ready()
+            task = asyncio.ensure_future(b.ask(self.EV, 0.05))
+            await asyncio.sleep(0)
+            p = b.snapshot()["prompt"]
+            good = {"cmd": "permission", "id": p["id"], "decision": "once"}
+            for bad in (good, {**good, "mac": 5}, {**good, "mac": "é"}, {**good, "id": ["x"]}, ["x"],
+                        {**good, "mac": buddy_bridge.sign(b.key, p["id"], "deny", p["tool"], p["hint"])},
+                        {**good, "mac": buddy_bridge.sign(b.key, p["id"], "once", p["tool"], "ls")}):
+                b._on_device_line(json.dumps(bad).encode())
+                self.assertFalse(task.done(), bad)
+            self.assertIsNone(await task)
+        asyncio.run(go())
+
+    def test_what_does_not_fit_cannot_be_approved(self):
+        for inp in ({"command": "x" * 171}, {"command": "ls\nrm -rf /"}, {"command": "ls \u202e"}, None, {"command": ""}):
+            self.assertIsNone(buddy_bridge.prompt_text(inp), inp)
+        self.assertIn("dangerous", buddy_bridge.prompt_text({"command": "ls", "dangerouslyDisableSandbox": True}))
+        self.assertIn("/a/b/c/d/e.py", buddy_bridge.prompt_text({"file_path": "/a/b/c/d/e.py"}))
+        # The device decides by what it could draw, whoever sent it.
+        proto, ui = self.device(b"k" * 32)
+        proto.on_line(json.dumps({"total": 1, "prompt": {"id": "a", "tool": "Bash", "hint": "y" * 390}}).encode())
+        ui.tick()
+        self.now += 1000
+        proto.send_permission("once")
+        self.assertEqual(self.sent, [])
+        proto.send_permission("deny")
+        self.assertEqual(json.loads(self.sent[0])["decision"], "deny")
+
+    def test_a_malformed_heartbeat_does_not_break_the_screen(self):
+        proto, ui = self.device(None)
+        for hb in ({"total": "x", "running": None, "tokens_today": [1], "msg": 5, "project": {}, "mode": ["work"]},
+                   {"total": 1, "prompt": "x"}, {"total": 1, "prompt": {"id": 7}}, {"prompt": {"id": "a", "tool": 1, "hint": None}},
+                   {"total": True, "waiting": -1, "tokens_today": 1 << 80}):
+            proto.on_line(json.dumps(hb).encode())
+            ui.tick()
+
+    def test_an_endless_line_is_dropped(self):
+        sys.modules.setdefault("bluetooth", types.SimpleNamespace(UUID=lambda x: x, FLAG_READ=1, FLAG_WRITE=2, FLAG_NOTIFY=4,
+                                                                  FLAG_WRITE_NO_RESPONSE=8))
+        sys.modules.setdefault("micropython", types.SimpleNamespace(const=lambda x: x, schedule=lambda f, a: f(a)))
+        sys.path.insert(0, str(DEVICE))
+        import buddy_ble
+        got, chunk = [], [b""]
+        b = buddy_ble.BuddyBLE.__new__(buddy_ble.BuddyBLE)
+        b._ble = types.SimpleNamespace(gatts_read=lambda h: chunk[0])
+        b._rx_h, b._rx_buf, b._rx_skip, b._on_line, b._shutting_down = 1, bytearray(), False, got.append, False
+
+        def write(data):
+            chunk[0] = data
+            b._irq(buddy_ble._IRQ_GATTS_WRITE, (0, 1))
+        for _ in range(100):
+            write(b"x" * 180)
+            self.assertLess(len(b._rx_buf), 4500)
+        write(b'tail"}\n{"a":1}\n')
+        write(b'{"b":')
+        write(b"2}\n")
+        self.assertEqual(got, [b'{"a":1}', b'{"b":2}'])
 
 
 @unittest.skipIf(os.name == "nt", "the bridge needs Unix sockets")

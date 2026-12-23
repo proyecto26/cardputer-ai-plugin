@@ -17,7 +17,7 @@ Files taken from it:
     skills/cardputer-setup/device/apps/hello_cardputer.py, snake.py
     skills/cardputer-setup/scripts/detect.py, flash.py, smoke_test.py, vendor_path.py
     skills/cardputer-setup/references/*
-    skills/cardputer-buddy/references/*
+    skills/cardputer-buddy/references/ble_on_micropython.md
 
   Modified by Proyecto 26 (each file says so in its first lines)
     skills/cardputer-setup/device/main.py, wifi_setup.py (was wifi_event.py)
@@ -25,6 +25,7 @@ Files taken from it:
     skills/cardputer-setup/device/apps/claude_buddy.py
     skills/cardputer-setup/scripts/onboard.py, install_apps.py, mpy_repl.py, fetch_firmware.py
     skills/cardputer-setup/scripts/vendor/__init__.py
+    skills/cardputer-buddy/references/protocol.md
 
 This product bundles pyserial 3.5 (BSD-3-Clause) in
 skills/cardputer-setup/scripts/vendor/. See THIRD_PARTY_NOTICES.md.

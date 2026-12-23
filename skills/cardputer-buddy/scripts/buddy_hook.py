@@ -3,7 +3,8 @@
 
 It reads the hook's JSON from stdin and passes the few fields the bridge
 needs to its Unix socket. Nothing leaves the computer from here, and long
-values (file contents, prompts) are dropped or cut first.
+values (file contents, prompts) are dropped or cut first. Only a permission
+request passes the tool's input whole, or not at all.
 
 * PermissionRequest: waits for the bridge's answer. The bridge replies at
   once with "no decision" unless it was started with --approve, and then
@@ -24,13 +25,19 @@ HOME = Path(os.environ.get("CLAUDE_BUDDY_HOME", Path.home() / ".claude-buddy"))
 SOCK_PATH = HOME / "bridge.sock"
 KEEP = ("hook_event_name", "session_id", "cwd", "transcript_path", "tool_name", "notification_type", "message")
 MAX_VALUE = 300
+MAX_INPUT = 2000
 MAX_WAIT_S = 115  # just under the hook's own 120 s timeout
 
 
 def _slim(event):
     out = {k: event[k] for k in KEEP if isinstance(event.get(k), str)}
     inp = event.get("tool_input")
-    if isinstance(inp, dict):
+    if event.get("hook_event_name") == "PermissionRequest":
+        # Approving needs all of it. Too long for the small screen means
+        # no tool_input, and then the bridge leaves it to the terminal.
+        if isinstance(inp, dict) and len(json.dumps(inp)) <= MAX_INPUT:
+            out["tool_input"] = inp
+    elif isinstance(inp, dict):
         out["tool_input"] = {k: v[:MAX_VALUE] for k, v in inp.items() if isinstance(v, str)}
     return out
 
