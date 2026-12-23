@@ -258,7 +258,7 @@ class BuddyProtocol:
 
     def confirm_unpair(self) -> None:
         """User pressed Y at the device — actually wipe state."""
-        if not self.unpair_pending():
+        if not self.unpair_pending() or not self.ui.can_confirm_unpair():
             return
         self._unpair_pending_ms = 0
         # Ack first while the link is still up; the desktop closes on

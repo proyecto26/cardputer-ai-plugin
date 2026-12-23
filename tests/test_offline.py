@@ -216,9 +216,9 @@ class Approvals(unittest.TestCase):
 
     def test_what_does_not_fit_cannot_be_approved(self):
         for inp in ({"command": "x" * 171}, {"command": "ls\nrm -rf /"}, {"command": "ls \u202e"}, None, {"command": ""}):
-            self.assertIsNone(buddy_bridge.prompt_text(inp), inp)
-        self.assertIn("dangerous", buddy_bridge.prompt_text({"command": "ls", "dangerouslyDisableSandbox": True}))
-        self.assertIn("/a/b/c/d/e.py", buddy_bridge.prompt_text({"file_path": "/a/b/c/d/e.py"}))
+            self.assertIsNone(buddy_bridge.prompt_text("Bash", inp), inp)
+        self.assertIn("dangerous", buddy_bridge.prompt_text("Bash", {"command": "ls", "dangerouslyDisableSandbox": True}))
+        self.assertIn("/a/b/c/d/e.py", buddy_bridge.prompt_text("Bash", {"file_path": "/a/b/c/d/e.py"}))
         # The device decides by what it could draw, whoever sent it.
         proto, ui = self.device(b"k" * 32)
         proto.on_line(json.dumps({"total": 1, "prompt": {"id": "a", "tool": "Bash", "hint": "y" * 390}}).encode())
@@ -229,6 +229,69 @@ class Approvals(unittest.TestCase):
         proto.send_permission("deny")
         self.assertEqual(json.loads(self.sent[0])["decision"], "deny")
 
+    def test_other_tools_show_every_argument(self):
+        text = buddy_bridge.prompt_text("mcp__ssh__run", {"command": "ls", "description": "host: production"})
+        self.assertIn("production", text)
+
+    def test_nothing_paints_over_a_prompt(self):
+        proto, ui = self.device(b"k" * 32)
+        beat = {"total": 1, "prompt": {"id": "a", "tool": "Bash", "hint": "rm -rf build"}}
+        proto.state.set_owner = proto.state.set_name = lambda v: None
+        proto.state.name, proto.state.owner = "Buddy", "x"
+        proto.on_line(json.dumps(beat).encode())
+        ui.tick()
+        self.now += 1000
+        self.drawn.clear()
+        for cmd in ({"cmd": "owner", "name": "Allow Read?"}, {"cmd": "name", "name": "fake"}):
+            proto.on_line(json.dumps(cmd).encode())
+            ui.tick()
+        self.assertEqual(self.drawn, [])
+        # An unpair request covers the prompt: Y no longer approves it, and
+        # does not unpair either before the overlay has been read.
+        self.sent.clear()
+        proto.on_line(b'{"cmd":"unpair"}')
+        self.assertEqual(self.drawn, [])
+        proto.confirm_unpair()
+        self.assertFalse(proto.send_permission("once"))
+        ui.tick()
+        self.assertIn("UNPAIR REQUEST", self.drawn)
+        proto.confirm_unpair()
+        self.assertTrue(proto.unpair_pending())
+        # Cancelling brings the prompt back, to be read again.
+        proto.cancel_unpair()
+        self.assertIn("rm -rf build", self.drawn)
+        self.assertFalse(ui.can_approve())
+        self.now += 1000
+        self.assertTrue(ui.can_approve())
+
+    def test_a_drawing_error_never_leaves_an_approvable_prompt(self):
+        self.device(None)  # makes the device's modules importable
+        import buddy_ui_cp
+        beat = {"total": 1, "prompt": {"id": "a", "tool": "Bash", "hint": "rm -rf build"}}
+        for broken in ("Allow Bash?", "rm -rf build", "N deny"):
+            proto, ui = self.device(b"k" * 32)
+            draw = buddy_ui_cp._LCD.drawString
+
+            def fail(text, x, y):
+                if text == broken:
+                    raise MemoryError
+                draw(text, x, y)
+            buddy_ui_cp._LCD.drawString = fail
+            proto.on_line(json.dumps(beat).encode())
+            for _ in range(3):
+                try:
+                    ui.tick()
+                except MemoryError:
+                    ui.drawing_failed()
+                self.now += 1000
+                proto.send_permission("once")
+            self.assertEqual(self.sent, [], broken)
+            buddy_ui_cp._LCD.drawString = draw  # it recovers by itself
+            ui.tick()
+            self.now += 1000
+            proto.send_permission("once")
+            self.assertEqual(json.loads(self.sent[0])["decision"], "once")
+
     def test_a_malformed_heartbeat_does_not_break_the_screen(self):
         proto, ui = self.device(None)
         for hb in ({"total": "x", "running": None, "tokens_today": [1], "msg": 5, "project": {}, "mode": ["work"]},
@@ -237,16 +300,49 @@ class Approvals(unittest.TestCase):
             proto.on_line(json.dumps(hb).encode())
             ui.tick()
 
-    def test_an_endless_line_is_dropped(self):
+    def ble(self):
+        """The device's BLE class without a radio."""
         sys.modules.setdefault("bluetooth", types.SimpleNamespace(UUID=lambda x: x, FLAG_READ=1, FLAG_WRITE=2, FLAG_NOTIFY=4,
                                                                   FLAG_WRITE_NO_RESPONSE=8))
         sys.modules.setdefault("micropython", types.SimpleNamespace(const=lambda x: x, schedule=lambda f, a: f(a)))
         sys.path.insert(0, str(DEVICE))
         import buddy_ble
-        got, chunk = [], [b""]
         b = buddy_ble.BuddyBLE.__new__(buddy_ble.BuddyBLE)
+        b._rx_h, b._rx_buf, b._rx_skip, b._shutting_down = 1, bytearray(), False, False
+        b._conn, b._tx_h, b._pairing_supported, b._tx, b._sending, b._tx_cut = 1, 2, False, [], False, False
+        return b
+
+    def test_lines_sent_at_the_same_time_do_not_mix(self):
+        b, out = self.ble(), []
+
+        def notify(conn, handle, data):
+            out.append(bytes(data))
+            if len(out) == 2:  # the callback interrupts the first line
+                self.assertTrue(b.send_line(b"S" * 50))
+        b._ble = types.SimpleNamespace(gatts_notify=notify)
+        self.assertTrue(b.send_line(b"P" * 70))
+        self.assertEqual(b"".join(out), b"P" * 70 + b"\n" + b"S" * 50 + b"\n")
+        self.assertEqual((b._tx, b._sending), ([], False))
+
+    def test_a_line_that_failed_half_way_does_not_spoil_the_next(self):
+        b, out = self.ble(), []
+        time.sleep_ms = lambda ms: None
+
+        def notify(conn, handle, data):
+            if len(out) == 1 and b"y" in data:
+                raise OSError("no buffers")
+            out.append(bytes(data))
+        b._ble = types.SimpleNamespace(gatts_notify=notify)
+        self.assertFalse(b.send_line(b"y" * 50))
+        self.assertTrue(b.send_line(b"next"))
+        self.assertEqual(b"".join(out).split(b"\n")[1], b"next")
+
+    def test_an_endless_line_is_dropped(self):
+        b = self.ble()
+        import buddy_ble
+        got, chunk = [], [b""]
         b._ble = types.SimpleNamespace(gatts_read=lambda h: chunk[0])
-        b._rx_h, b._rx_buf, b._rx_skip, b._on_line, b._shutting_down = 1, bytearray(), False, got.append, False
+        b._on_line = got.append
 
         def write(data):
             chunk[0] = data

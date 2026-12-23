@@ -238,6 +238,9 @@ class BuddyBLE:
         self._ble = stack["ble"]
         self._rx_h = stack["rx"]
         self._rx_skip = False
+        self._tx = []          # lines waiting to be sent
+        self._sending = False
+        self._tx_cut = False
         self._tx_h = stack["tx"]
         self._name = stack["name"]
         self._pairing_supported = stack["pairing"]
@@ -520,6 +523,26 @@ class BuddyBLE:
             return False
         if not payload.endswith(b"\n"):
             payload = payload + b"\n"
+        # The BLE callback (a status ack) can run in the middle of a line
+        # that the main loop is sending (an answer). Queue it instead of
+        # mixing both; whoever is already sending sends it next.
+        if len(self._tx) >= 8:
+            return False
+        self._tx.append(payload)
+        ok = True
+        while self._tx and not self._sending:
+            self._sending = True
+            try:
+                while self._tx:
+                    ok = self._notify_line(self._tx.pop(0)) and ok
+            finally:
+                self._sending = False
+        return ok
+
+    def _notify_line(self, payload: bytes) -> bool:
+        if self._tx_cut:  # end the line that failed half way
+            payload = b"\n" + payload
+            self._tx_cut = False
         # Default ATT MTU on ESP32 is 23 → 20 bytes of notify payload.
         # Some hosts negotiate higher; we stay safe with 20 unless the
         # peer grows the MTU. Chunking is transparent — the host
@@ -529,13 +552,14 @@ class BuddyBLE:
             # NimBLE has a small pool of outgoing buffers; a long line
             # (the status ack is ~15 notifications) can exhaust it.
             # Back off briefly and retry instead of dropping the line.
-            for attempt in range(20):
+            for attempt in range(40):
                 try:
                     self._ble.gatts_notify(self._conn, self._tx_h, payload[i : i + step])
                     break
-                except OSError as e:
-                    if self._conn is None or attempt == 19:
+                except (OSError, TypeError) as e:  # TypeError: just disconnected
+                    if self._conn is None or attempt == 39:
                         print("buddy_ble: notify failed:", e)
+                        self._tx_cut = i > 0
                         return False
                     time.sleep_ms(15)
         return True

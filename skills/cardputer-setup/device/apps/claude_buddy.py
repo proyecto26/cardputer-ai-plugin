@@ -359,7 +359,9 @@ def run():
             try:
                 ui.tick()
             except Exception as e:
-                # A drawing error must not end the app (and the link).
+                # A drawing error must not end the app (and the link), nor
+                # leave a half-drawn prompt that Y would approve.
+                ui.drawing_failed()
                 print("claude_buddy: ui:", repr(e))
 
             # 40 ms matches buddy_app.py — fast enough for responsive

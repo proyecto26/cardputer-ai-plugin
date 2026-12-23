@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 
 BUNDLE = Path(__file__).resolve().parents[2] / "cardputer-setup" / "device"
-BUNDLED = ("sat_globe_app.py", "iss_feed.py")
+BUNDLED = ("sat_globe_app.py", "iss_feed.py", "buddy_ble.py", "buddy_ui_cp.py")
 
 
 def build(src: Path, out: Path) -> None:

@@ -73,6 +73,8 @@ Only 2.4 GHz networks work. The buddy itself does not need WiFi; Sat Globe's ISS
 
 - **Port found but cannot be opened (Linux):** the user needs the `dialout` group (`uucp` on some
   distros), then to log in again.
+- **The install stops with "the device did not answer":** restart it with BtnRST, wait for the menu and
+  run the same command again. Files are replaced one by one when complete, so nothing is left half done.
 - **Port busy:** another serial monitor or a running script has it. Close it; do not kill it blindly.
 - **The screen is frozen after a script:** using the REPL stops the running app. Restart it with
   `cardputer.py reset` or the BtnRST button.

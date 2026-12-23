@@ -132,7 +132,7 @@ def _program(command: str) -> str:
     return name if re.fullmatch(r"[A-Za-z0-9._+-]{1,24}", name) else ""
 
 
-def prompt_text(inp) -> "str | None":
+def prompt_text(tool: str, inp) -> "str | None":
     """Everything a tool call would do, for approving it on the device, or
     None when that cannot be shown there: then the terminal asks.
 
@@ -141,7 +141,9 @@ def prompt_text(inp) -> "str | None":
     """
     if not isinstance(inp, dict):
         return None
-    if set(inp) <= {"command", "description", "timeout"} and isinstance(inp.get("command"), str):
+    # Only Bash is known to mean nothing else by these three. Any other tool
+    # (an MCP server's, say) shows every argument.
+    if tool == "Bash" and set(inp) <= {"command", "description", "timeout"} and isinstance(inp.get("command"), str):
         text = inp["command"]
     elif inp:
         text = json.dumps(inp)  # also escapes anything unusual, so it shows
@@ -394,7 +396,7 @@ class Bridge:
         """Show a permission prompt on the device; return 'once', 'deny' or None."""
         if not self.args.approve or not self.key or not self.connected.is_set():
             return None
-        text = prompt_text(ev.get("tool_input"))
+        text = prompt_text(ev.get("tool_name", ""), ev.get("tool_input"))
         if text is None or not re.fullmatch(r"[ -~]{1,24}", ev.get("tool_name", "")):
             log("prompt for", repr(ev.get("tool_name")), "cannot be shown in full; left to the terminal")
             return None

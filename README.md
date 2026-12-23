@@ -153,7 +153,7 @@ bash scripts/test.sh               # offline tests, precompiled modules up to da
 bash scripts/check-manifests.sh    # manifests, privacy scan, claude plugin validate, schema
 ```
 
-After changing `sat_globe_app.py` or `iss_feed.py` run
+After changing a module in `skills/cardputer-setup/device/` that has a `.mpy` next to it, run
 `uv run skills/cardputer-apps/scripts/build_mpy.py --bundle`, and after changing the pet run
 `python3 skills/cardputer-buddy/scripts/gen_pet.py`.
 

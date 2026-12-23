@@ -82,7 +82,8 @@ run()
   socket that the main loop polls, or the screen freezes during the request.
 - **GPS (Cap LoRa-1262):** `machine.UART(1, baudrate=115200, tx=13, rx=15)`. The first fix takes
   minutes and needs open sky.
-- **microSD:** FAT32 only; cards over 32 GB come as exFAT and do not mount. With the LoRa cap attached,
+- **microSD:** FAT32 only. Cards up to 32 GB come that way; larger ones come as exFAT and do not mount.
+  Before formatting one, list what is on it and check that it is not FAT32 already. With the LoRa cap attached,
   drive its chip select high first, because it shares the bus:
 
   ```python

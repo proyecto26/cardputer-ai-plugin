@@ -183,23 +183,6 @@ def _sweep_apps(s, bundle_apps, clean: bool) -> None:
             sys.stderr.write(ln.strip() + "\n")
 
 
-def _remove_shadowing_sources(s, plan) -> None:
-    """Delete ``x.py`` on the device for every ``x.mpy`` in the plan."""
-    names = [d[:-4] + ".py" for (_, d) in plan if d.endswith(".mpy")]
-    if not names:
-        return
-    script = (
-        "import uos\n"
-        "for f in " + repr(names) + ":\n"
-        "    try:\n"
-        "        uos.remove(f)\n"
-        "        print('REMOVED', f)\n"
-        "    except OSError:\n"
-        "        pass\n"
-    )
-    _paste_or_raise(s, script, settle=0.3, what="remove shadowing sources")
-
-
 def _ensure_dir(s, dev_dir: str) -> None:
     """Create ``dev_dir`` on the device if it's missing. Idempotent.
 
@@ -261,6 +244,16 @@ def _upload_file(s, src_path: str, dest_path: str) -> None:
         "uos.rename({1!r}, {0!r})\n"
         "print(uos.stat({0!r})[6])".format(dest_path, part),
     )
+    if dest_path.endswith(".mpy"):
+        # The import prefers x.py, so an old one would hide this file. Only
+        # now that x.mpy is in place: a cut install must leave a working app.
+        mpy_repl.raw_exec(
+            s,
+            "try:\n"
+            "    uos.remove({!r})\n"
+            "except OSError:\n"
+            "    pass".format(dest_path[:-4] + ".py"),
+        )
     if int(size) != total:
         raise RuntimeError("{}: {} bytes on the device, expected {}".format(dest_path, size.strip(), total))
 
@@ -376,7 +369,6 @@ def install(
                 [os.path.basename(d) for (_, d) in plan if d.startswith("/flash/apps/")],
                 clean,
             )
-        _remove_shadowing_sources(s, plan)
 
         mpy_repl.enter_raw(s)
         for src_path, dest_path in plan:

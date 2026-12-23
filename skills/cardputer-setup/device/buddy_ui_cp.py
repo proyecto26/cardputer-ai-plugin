@@ -139,6 +139,7 @@ class BuddyUI:
         # unauthenticated, so destructive commands need an in-person
         # confirmation that an in-range BLE attacker can't fake.
         self._unpair_prompt = False
+        self._unpair_since = None  # when the overlay was drawn
         self._connection_state = "advertising"
         self._prompt = None
         self._new_prompt = None
@@ -198,9 +199,15 @@ class BuddyUI:
         keys are Y (confirm) and N (cancel) — Q stays an exit even
         here, mirroring the passkey overlay's escape hatch.
         """
+        # Called from the BLE callback: tick() draws it.
         self._unpair_prompt = True
-        self._draw_unpair_overlay()
-        self.restore_button_hints()
+        self._unpair_since = None
+        self._dirty = True
+
+    def can_confirm_unpair(self) -> bool:
+        """Same rule as can_approve(): on screen, and for a moment."""
+        return (self._unpair_since is not None
+                and time.ticks_diff(time.ticks_ms(), self._unpair_since) > _READ_MS)
 
     def clear_unpair_prompt(self):
         if not self._unpair_prompt:
@@ -229,7 +236,9 @@ class BuddyUI:
             new = self._new_prompt
             if new and new["id"] == self._answered:
                 new = None
-            changed = new != self._prompt
+            changed = new != self._prompt or (self._unpair_prompt and self._unpair_since is None)
+            if changed:
+                self._prompt_fits = False  # until all of it is drawn
             self._prompt = new
             if changed:
                 if self._player:
@@ -257,10 +266,19 @@ class BuddyUI:
             self._player.tick()
 
     def update_identity(self, name: str, owner: str):
+        # Also reached from the BLE callback. Drawing here could paint over
+        # a permission prompt that is being read, so tick() does it.
         self._identity_name = name or "Buddy"
         self._identity_owner = owner or ""
-        if self._connection_state not in ("advertising", "disconnected"):
-            self._draw_identity()
+        self._dirty = True
+
+    def drawing_failed(self):
+        """Whatever is on screen may be incomplete: approve nothing until
+        tick() has drawn the prompt again from the start."""
+        self._prompt = None
+        self._prompt_fits = False
+        self._unpair_since = None
+        self._dirty = True
 
     def update_footer(self, stats: dict, battery: dict):
         # The pet layout has no footer row; approvals live in the
@@ -400,6 +418,7 @@ class BuddyUI:
     def _draw_main(self):
         # Clear from just under the header hairline down to just above
         # the hint strip hairline — leaves those dividers intact.
+        self._prompt_fits = False
         _LCD.fillRect(0, 21, _W, 90, BLACK)
         if self._player:
             self._player.hide()
@@ -517,7 +536,9 @@ class BuddyUI:
 
     def _draw_prompt(self, prompt: dict):
         """The whole panel for the prompt: approving something that was
-        cut off is worse than not being able to approve it here."""
+        cut off is worse than not being able to approve it here. Y works
+        only after the last line below, when everything has been drawn."""
+        self._prompt_fits = False
         _LCD.fillRect(0, 21, _W, 90, BLACK)
         _LCD.setTextSize(1)
         title = "Allow " + prompt["tool"] + "?"
@@ -528,20 +549,21 @@ class BuddyUI:
                 n += 1
             rows.append(rest[:n])
             rest = rest[n:]
-        self._prompt_fits = len(rows) <= _PROMPT_ROWS and _LCD.textWidth(title) <= _W - 12
-        self._prompt_since = time.ticks_ms()
+        fits = len(rows) <= _PROMPT_ROWS and _LCD.textWidth(title) <= _W - 12
         _LCD.setTextColor(ORANGE, BLACK)
         _LCD.drawString(self._fit(title, _W - 12), 6, 24)
         _LCD.setTextColor(CREAM, BLACK)
-        if not self._prompt_fits:
+        if not fits:
             rows = rows[: _PROMPT_ROWS - 1]
         y = 40
         for row in rows:
             _LCD.drawString(row, 6, y)
             y += 14
-        if not self._prompt_fits:
+        if not fits:
             _LCD.setTextColor(RED, BLACK)
             _LCD.drawString("Too long: answer in the terminal", 6, y)
+        self._prompt_since = time.ticks_ms()
+        self._prompt_fits = fits
 
     def _draw_unpair_overlay(self):
         if not self._unpair_prompt:
@@ -558,6 +580,7 @@ class BuddyUI:
         _LCD.drawString("and disconnects.", 6, 78)
         _LCD.setTextColor(GRAY_MID, BLACK)
         _LCD.drawString("Y confirm   N cancel", 6, 96)
+        self._unpair_since = time.ticks_ms()
 
     def _draw_passkey_overlay(self):
         if self._passkey is None:
