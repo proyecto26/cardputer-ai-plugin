@@ -1,0 +1,16 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "cardputer-ai-plugin",
+  "description": "Skills to set up an M5Stack Cardputer, link it to Claude Code and write apps for it",
+  "owner": {
+    "name": "Proyecto 26"
+  },
+  "plugins": [
+    {
+      "name": "cardputer-ai-plugin",
+      "description": "Set up an M5Stack Cardputer from your AI agent and turn it into a buddy for Claude Code: flash and install the app bundle over USB, show what the session is doing with an animated pet over Bluetooth, optionally answer permission prompts on its keyboard, and write your own MicroPython apps.",
+      "version": "0.1.0",
+      "source": "./"
+    }
+  ]
+}

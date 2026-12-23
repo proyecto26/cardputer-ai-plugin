@@ -1,0 +1,32 @@
+cardputer-ai-plugin
+Copyright 2026 Proyecto 26
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product includes software from "m5stack"
+(https://github.com/moremas/build-with-claude), under the Apache License,
+Version 2.0, whose notice reads:
+
+    m5stack
+    Copyright 2026 MAS Event + Design, LLC
+
+Files taken from it:
+
+  Unmodified
+    skills/cardputer-setup/device/buddy_chars.py, buddy_state.py
+    skills/cardputer-setup/device/apps/hello_cardputer.py, snake.py
+    skills/cardputer-setup/scripts/detect.py, flash.py, smoke_test.py, vendor_path.py
+    skills/cardputer-setup/references/*
+    skills/cardputer-buddy/references/*
+
+  Modified by Proyecto 26 (each file says so in its first lines)
+    skills/cardputer-setup/device/main.py, wifi_setup.py (was wifi_event.py)
+    skills/cardputer-setup/device/buddy_ble.py, buddy_protocol.py, buddy_ui_cp.py
+    skills/cardputer-setup/device/apps/claude_buddy.py
+    skills/cardputer-setup/scripts/onboard.py, install_apps.py, mpy_repl.py, fetch_firmware.py
+    skills/cardputer-setup/scripts/vendor/__init__.py
+
+This product bundles pyserial 3.5 (BSD-3-Clause) in
+skills/cardputer-setup/scripts/vendor/. See THIRD_PARTY_NOTICES.md.
+
+Unofficial project. Not affiliated with or endorsed by Anthropic or M5Stack.

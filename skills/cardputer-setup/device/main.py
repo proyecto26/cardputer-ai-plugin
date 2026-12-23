@@ -1,0 +1,513 @@
+# Modified by Proyecto 26 (2026) from the Apache-2.0 "m5stack" bundle; see NOTICE.
+"""Custom launcher for the Cardputer-Adv buddy bundle.
+
+Why this exists: UIFlow 2.0's stock launcher (startup/cardputeradv/apps/
+app_list.py) runs a background BLE advertise for flow.m5stack.com
+pairing before handing control to a user app. On this ESP32-S3 build,
+once that advertise has run the NimBLE controller rejects any
+subsequent ``gap_advertise(adv_data=...)`` call with OSError -519
+("Memory Capacity Exceeded"), regardless of payload shape, until
+reboot. The result is that our BLE peripherals (Claude Buddy) fall
+back to empty advertising — discoverable only to permissive scanners
+like LightBlue and invisible to iOS / the desktop Claude Buddy app.
+
+The fix is to skip UIFlow's launcher entirely: set the NVS
+``boot_option`` to 2 ("user app mode") so UIFlow's boot.py calls
+``/flash/main.py`` instead of starting its framework, and have
+``main.py`` show our own menu that hands off to the selected app
+without touching BLE. UIFlow's BLE code never runs, the stack stays
+pristine, and our adv_data payload works on first try.
+
+Menu items are the ``.py`` files in ``/flash/apps/``. Selection
+is driven by the matrix keyboard — arrow keys (``;`` up / ``.`` down,
+matching the Cardputer-Adv's labeled arrow cluster) scroll the
+highlight, Enter launches. The launched app exits via
+``machine.reset()`` (same pattern every Buddy-bundle app uses), which
+reboots the device and brings us back to this launcher cleanly — no
+"return from app" protocol to maintain.
+
+Layout mirrors the app suite: 20 px DARK header, ORANGE hairline,
+cream-on-black menu rows, hint strip at the bottom. Consistent visual
+rhythm so the launcher feels like part of the bundle.
+"""
+
+# Note: MicroPython on this UIFlow 2.0 build doesn't ship __future__,
+# so no `from __future__ import annotations`. Keep type hints as
+# strings if we need them (we don't here).
+
+import os
+import sys
+import time
+
+import M5
+import machine
+from hardware import MatrixKeyboard
+
+
+# boot_option=2 skips UIFlow's framework entirely, which means
+# M5.begin() has already run in boot.py but the framework hasn't
+# set up any input/display glue. Call M5.begin() defensively in
+# case we're re-entered via a soft reset that didn't rerun boot.py.
+# It's idempotent — a second call is a no-op if the hardware is
+# already initialized.
+try:
+    M5.begin()
+except Exception as e:
+    print("launcher: M5.begin() warning:", e)
+
+
+# The little pet next to the menu. Wrapped so the launcher still works
+# on a board that is missing the module or its frames.
+try:
+    import pet as _pet
+except ImportError as e:
+    print("launcher: pet not available:", e)
+    _pet = None
+
+
+# WiFi auto-connect lives in a peer module. It does nothing until you
+# save a network with the setup skill's set_wifi.py.
+try:
+    import wifi_setup as _wifi
+except ImportError as e:
+    print("launcher: wifi_setup not available:", e)
+    _wifi = None
+
+
+_BLACK = 0x000000
+_ORANGE = 0xCC785C
+_CREAM = 0xF0EEE6
+_DARK = 0x1F1F1F
+_GRAY_MID = 0x777777
+_GREEN = 0x00FF00
+_RED = 0xFF0000
+
+# Last-known WiFi connect result, populated by _connect_wifi_with_splash
+# and read by _draw_chrome to render the header status pip. None until
+# the first connect attempt has run.
+_wifi_status = None
+
+_LCD = M5.Lcd
+_W = 240
+_H = 135
+
+_APPS_DIR = "/flash/apps"
+
+
+# Make peer modules (buddy_ble, buddy_ui_cp, etc.) at /flash/ importable
+# so the launched apps can `import buddy_ble` without each one repeating
+# the sys.path dance. This matches what claude_buddy.py already does
+# defensively; doing it centrally here is cleaner than spreading the
+# fix across every entrypoint.
+for _p in ("/flash", "/flash/apps"):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+
+
+def _set_font():
+    try:
+        _LCD.setFont(_LCD.FONTS.DejaVu9)
+    except Exception as e:
+        # Build without FONTS; fall back to default. Not fatal.
+        print("launcher: setFont fallback:", e)
+
+
+# Module-level reference so the BLE singleton survives past
+# _init_ble's frame. bluetooth.BLE() returns the same global
+# instance on every call so technically dropping the reference is
+# fine, but keeping it visible makes the lifetime obvious.
+_ble = None
+
+
+def _init_ble():
+    """Bring up NimBLE up early, before WiFi, for clean coexistence.
+
+    No advertising or service registration here — that's the
+    application layer's job (buddy_ble._ensure_stack). All we want
+    is to flip the controller into the active state while the radio
+    is still idle, so the coexistence arbiter sees BLE as a
+    registered subsystem before WiFi starts asking for slots.
+
+    The C-fault we used to hit at `active(True)` only happened when
+    the radio was already busy with WiFi traffic. Calling it here,
+    on a freshly-booted chip, is reliable in the testing we did.
+    If that ever stops being true the failure mode is a launcher
+    crash on boot — bad, but at least visible (the chip will boot-
+    loop and the serial log will show this print sequence).
+    """
+    global _ble
+    try:
+        import bluetooth
+        print("launcher: bringing up NimBLE")
+        _ble = bluetooth.BLE()
+        if not _ble.active():
+            _ble.active(True)
+        # Short settle so the controller is fully up before any
+        # later code (WiFi, app launch) starts contending for the
+        # radio. Same 250 ms we use in buddy_ble._ensure_stack.
+        time.sleep_ms(250)
+        print("launcher: NimBLE active")
+    except Exception as e:
+        # Defensive — if the import or active call somehow raises a
+        # Python-level error (rather than C-faulting the chip), the
+        # launcher should still come up. The downstream effect is
+        # that claude_buddy will then try the active(True) call
+        # itself and fall back to the old fragile path; other apps
+        # don't care.
+        print("launcher: NimBLE init warning:", e)
+
+
+def _connect_wifi_with_splash():
+    """Show a Connecting splash, connect to the saved WiFi, then
+    flash a Connected/Failed result for ~1.5 s before returning.
+
+    Stores the result in module-level ``_wifi_status`` so the
+    launcher chrome can render the right status pip on every
+    repaint. Skipped entirely when no network is saved or
+    ``wifi_setup`` failed to import; the chrome then shows the
+    "OFFLINE" pip.
+    """
+    global _wifi_status
+    if _wifi is None or not _wifi.SSID:
+        return
+    _LCD.fillScreen(_BLACK)
+    _LCD.setTextSize(1)
+    _LCD.setTextColor(_ORANGE, _BLACK)
+    title = "Connecting to WiFi"
+    _LCD.drawString(title, (_W - _LCD.textWidth(title)) // 2, 40)
+    _LCD.setTextColor(_GRAY_MID, _BLACK)
+    sub = "SSID: {}".format(_wifi.SSID)
+    _LCD.drawString(sub, (_W - _LCD.textWidth(sub)) // 2, 60)
+    _LCD.drawString("(up to 8s)", (_W - _LCD.textWidth("(up to 8s)")) // 2, 78)
+
+    try:
+        result = _wifi.connect()
+    except Exception as e:
+        # Defensive — wifi_setup imports network at call time, and a
+        # build without a working network module would explode here.
+        # The launcher should still come up.
+        result = {"ok": False, "ssid": getattr(_wifi, "SSID", "?"),
+                  "err": "exception: {}".format(e), "elapsed_ms": 0}
+    _wifi_status = result
+
+    _LCD.fillScreen(_BLACK)
+    _LCD.setTextSize(1)
+    if result.get("ok"):
+        _LCD.setTextColor(_GREEN, _BLACK)
+        head = "Connected"
+        _LCD.drawString(head, (_W - _LCD.textWidth(head)) // 2, 36)
+        _LCD.setTextColor(_CREAM, _BLACK)
+        ip_line = "IP: {}".format(result.get("ip", "?"))
+        _LCD.drawString(ip_line, (_W - _LCD.textWidth(ip_line)) // 2, 60)
+        _LCD.setTextColor(_GRAY_MID, _BLACK)
+        ssid_line = "on {}".format(result.get("ssid", "?"))
+        _LCD.drawString(ssid_line, (_W - _LCD.textWidth(ssid_line)) // 2, 80)
+    else:
+        _LCD.setTextColor(_RED, _BLACK)
+        head = "WiFi: offline"
+        _LCD.drawString(head, (_W - _LCD.textWidth(head)) // 2, 36)
+        _LCD.setTextColor(_GRAY_MID, _BLACK)
+        err = (result.get("err") or "")[:30]
+        _LCD.drawString(err, (_W - _LCD.textWidth(err)) // 2, 60)
+        note = "launcher continues anyway"
+        _LCD.drawString(note, (_W - _LCD.textWidth(note)) // 2, 80)
+
+    time.sleep_ms(1500)
+
+
+def _wifi_pip_label():
+    """Header-strip text + color for the current WiFi state. Returns
+    ``(text, color)``. Colors are picked to read cleanly against the
+    DARK header background.
+    """
+    if _wifi_status is None or not _wifi_status.get("ok"):
+        return ("OFFLINE", _GRAY_MID)
+    return ("ONLINE", _GREEN)
+
+
+def _discover_apps():
+    """Return a sorted list of ``(display_name, module_basename)``.
+
+    Module basename is the filename without extension (for import).
+    Display name is the same but with underscores turned into spaces
+    and title-cased — gives a slightly friendlier menu than raw
+    filenames without forcing us to ship a separate metadata file.
+    """
+    try:
+        files = sorted(
+            f for f in os.listdir(_APPS_DIR) if f.endswith(".py")
+        )
+    except OSError as e:
+        print("launcher: cannot list", _APPS_DIR, e)
+        return []
+    out = []
+    for fname in files:
+        mod = fname[:-3]
+        # Skip dunder / private files defensively — nothing in the
+        # bundle today uses them, but a future .py dropped in for a
+        # helper shouldn't land in the visible menu.
+        if mod.startswith("_"):
+            continue
+        display = mod.replace("_", " ")
+        out.append((display, mod))
+    return out
+
+
+# Layout: the pet (72x72) lives in the right portion of
+# the content area; the menu occupies the left. Leave a small gap
+# between them so the orange highlight on the selected menu row
+# doesn't touch the animation's bounding box.
+_MENU_X = 10
+_MENU_RIGHT = 150         # menu highlight ends here; animation starts beyond
+_MAX_VISIBLE = 5          # rows shown at once; drives scroll viewport
+_PET_W = 72
+_PET_H = 72
+_PET_X = 160            # top-left x of the pet box
+_PET_Y = 30             # top-left y (just below the header hairline at y=20)
+_PET_CX = _PET_X + _PET_W // 2
+
+_player = _pet.Player(_PET_X, _PET_Y, _PET_W, _PET_H) if _pet else None
+
+
+def _draw_chrome(apps, cursor, scroll_top=0):
+    """Full repaint of chrome + menu (the pet animates on its own
+    cadence in the main loop). Fast enough to just
+    redraw on cursor move; at 240x135 the whole buffer is small and
+    the panel push takes a few ms."""
+    _LCD.fillScreen(_BLACK)
+
+    # Header.
+    _LCD.fillRect(0, 0, _W, 20, _DARK)
+    _LCD.fillRect(0, 20, _W, 1, _ORANGE)
+    _LCD.setTextSize(1)
+    _LCD.setTextColor(_ORANGE, _DARK)
+    _LCD.drawString("Buddy Launcher", 6, 5)
+
+    # WiFi status pip on the header's right side. Reads the cached
+    # _wifi_status set by _connect_wifi_with_splash on boot.
+    pip_text, pip_color = _wifi_pip_label()
+    _LCD.setTextColor(pip_color, _DARK)
+    _LCD.drawString(pip_text, _W - _LCD.textWidth(pip_text) - 6, 5)
+
+    # Menu rows constrained to the left region so the pet
+    # has clean space on the right. Only _MAX_VISIBLE rows are shown at
+    # once; scroll_top is the index of the first visible app.
+    y = 28
+    row_h = 16
+    hi_x = 4
+    hi_w = _MENU_RIGHT - hi_x        # highlight width, ends before the pet
+    visible = apps[scroll_top:scroll_top + _MAX_VISIBLE]
+    for i, (display, _mod) in enumerate(visible):
+        abs_i = scroll_top + i
+        if abs_i == cursor:
+            _LCD.fillRect(hi_x, y - 2, hi_w, row_h - 2, _ORANGE)
+            _LCD.setTextColor(_BLACK, _ORANGE)
+        else:
+            _LCD.setTextColor(_CREAM, _BLACK)
+        _LCD.drawString(display, _MENU_X, y)
+        y += row_h
+
+    # Scroll indicators: orange ^ / v at the right edge of the first /
+    # last visible row when there are more items beyond the viewport.
+    ind_x = _MENU_RIGHT - 10
+    if scroll_top > 0:
+        _LCD.setTextColor(_ORANGE, _BLACK)
+        _LCD.drawString("^", ind_x, 28)
+    if scroll_top + _MAX_VISIBLE < len(apps):
+        _LCD.setTextColor(_ORANGE, _BLACK)
+        _LCD.drawString("v", ind_x, 28 + (len(visible) - 1) * row_h)
+
+    # Hint strip.
+    _LCD.fillRect(0, _H - 18, _W, 18, _DARK)
+    _LCD.setTextColor(_GRAY_MID, _DARK)
+    hint = "; . up/down   Enter launch"
+    _LCD.drawString(hint, (_W - _LCD.textWidth(hint)) // 2, _H - 14)
+
+    # The full-screen clear above wiped the pet: paint it again.
+    if _player is not None:
+        _player.hide()
+        _player.play("mini")
+
+
+def _intent(k):
+    """Normalize a MatrixKeyboard return to up / down / launch / None.
+
+    The Cardputer-Adv's arrow cluster is four keys with arrow glyphs
+    silk-screened on them, but they report as their unshifted ASCII:
+    ``;`` (labeled up), ``,`` (labeled left), ``.`` (labeled down),
+    and ``/`` (labeled right). In a vertical menu, left/right don't
+    really have a meaning — users intuitively reach for the
+    physically-arrow-labeled keys regardless of direction and expect
+    the menu to scroll. So we accept all four as up/down: the two
+    "upper-ish" keys (``;`` and ``,``) scroll up, the two "lower-ish"
+    keys (``.`` and ``/``) scroll down. WASD is also accepted for
+    gamepad-muscle-memory users.
+
+    Enter reports as ``0x0A`` (LF) on this firmware build, not
+    ``0x0D`` (CR). We accept both so a future build that flips back
+    to CR doesn't silently break the launcher.
+    """
+    if k is None:
+        return None
+    if isinstance(k, int):
+        if k in (0x0A, 0x0D):
+            return "launch"
+        if 0x20 <= k <= 0x7E:
+            k = chr(k)
+        else:
+            return None
+    if not isinstance(k, str) or not k:
+        return None
+    ch = k.lower()
+    # Up: semicolon (up-arrow label), comma (left-arrow label), W
+    if ch in (";", ",", "w"):
+        return "up"
+    # Down: period (down-arrow label), slash (right-arrow label), S
+    if ch in (".", "/", "s"):
+        return "down"
+    if ch in ("\r", "\n"):
+        return "launch"
+    return None
+
+
+def _launch(mod_name):
+    """Import the module, which runs its entrypoint at import time
+    (every app in the bundle has a ``run()`` at module bottom — see
+    claude_buddy.py / snake.py / hello_cardputer.py). On clean exit
+    the app calls ``machine.reset()`` which brings us back here."""
+    _LCD.fillScreen(_BLACK)
+    try:
+        __import__(mod_name)
+    except Exception as e:
+        # App crashed during import/run. Show a minimal error screen
+        # so we're not just blank, wait for the user to press any
+        # key, then come back to the menu.
+        _LCD.fillScreen(_BLACK)
+        _LCD.setTextSize(1)
+        _LCD.setTextColor(0xFF0000, _BLACK)
+        _LCD.drawString("App crashed:", 6, 10)
+        _LCD.setTextColor(_CREAM, _BLACK)
+        _LCD.drawString(mod_name, 6, 26)
+        _LCD.drawString(str(e)[:34], 6, 44)
+        _LCD.setTextColor(_GRAY_MID, _BLACK)
+        _LCD.drawString("any key to return", 6, _H - 14)
+        print("launcher: {} failed: {}".format(mod_name, e))
+        # Drop the half-imported module from sys.modules. Without
+        # this, a second selection of the same app does nothing:
+        # __import__ sees the cached entry and returns immediately
+        # without re-running the module body, so the app's run()
+        # never fires and the user is left staring at a black
+        # screen. Idempotent — KeyError just means the failure
+        # happened before the partial entry was installed.
+        try:
+            del sys.modules[mod_name]
+        except KeyError:
+            pass
+        kb = MatrixKeyboard()
+        while True:
+            kb.tick()
+            if kb.get_key() is not None:
+                return
+            time.sleep_ms(40)
+    # Typical happy path: the imported module runs, then soft-resets
+    # via machine.reset() in its finally block. That path doesn't
+    # return here — we reboot back to main.py from the reset.
+
+
+def main():
+    _set_font()
+    # Bring up NimBLE BEFORE connecting to WiFi. ESP32's 2.4 GHz
+    # radio is shared between WiFi and BLE through a software
+    # coexistence arbiter; ESP-IDF documents that controllers
+    # initialized in BT-first order coexist far more reliably than
+    # the reverse. We learned this the hard way — claude_buddy was
+    # C-faulting at `bluetooth.BLE().active(True)` whenever it
+    # tried to bring BLE up after WiFi was already running, and no
+    # amount of "tear WiFi down first" worked because ESP32's WiFi
+    # shutdown doesn't fully release the radio back to BLE in this
+    # firmware. Doing it once here, while the radio is idle, gets
+    # NimBLE registered with the coexistence arbiter; subsequent
+    # `_ensure_stack` calls in claude_buddy see pre_active=True
+    # and skip the fault-prone transition.
+    _init_ble()
+    # Connect to the saved WiFi BEFORE the launcher menu so the user
+    # sees the connect status as part of boot rather than a sudden
+    # screen swap mid-menu. Splash takes ~3-9 s in the success case
+    # (connect + 1.5 s status flash) and at most ~9.5 s on failure
+    # (8 s timeout + 1.5 s flash). Long but explicit.
+    _connect_wifi_with_splash()
+
+    apps = _discover_apps()
+    if not apps:
+        _LCD.fillScreen(_BLACK)
+        _LCD.setTextColor(_CREAM, _BLACK)
+        _LCD.drawString("No apps in " + _APPS_DIR, 6, 40)
+        while True:
+            time.sleep_ms(500)
+
+    cursor = 0
+    scroll_top = 0
+    _draw_chrome(apps, cursor, scroll_top)
+
+    # IMPORTANT: give the hardware time to settle before constructing
+    # the MatrixKeyboard. On a fresh cold-boot from UIFlow's boot.py
+    # (boot_option=2 runs us directly — no framework between), the
+    # keyboard matrix IC is still coming up when our code starts, and
+    # a MatrixKeyboard() constructed too early gets permanently stuck
+    # returning None from get_key() for the life of the process. The
+    # LCD still draws fine (M5.begin() initialized it earlier in boot.py)
+    # so this shows up as "animation plays but keys never register" —
+    # confusing, because the launcher looks healthy.
+    #
+    # Empirically, 800 ms of pre-kb sleep is enough to let the matrix
+    # IC come fully online on a cold power-on. A freshly-instantiated
+    # MatrixKeyboard after that delay works correctly.
+    time.sleep_ms(800)
+    kb = MatrixKeyboard()
+    # Additional 400 ms debounce of the key used to land here (Enter
+    # from the previous app's reset chain, or the initial power-on
+    # flurry).
+    time.sleep_ms(400)
+
+    while True:
+        kb.tick()
+        intent = _intent(kb.get_key())
+        if intent == "up":
+            cursor = (cursor - 1) % len(apps)
+            if cursor < scroll_top:
+                scroll_top = cursor
+            elif cursor >= scroll_top + _MAX_VISIBLE:
+                # Wrapped from first item to last — show the tail end.
+                scroll_top = max(0, len(apps) - _MAX_VISIBLE)
+            _draw_chrome(apps, cursor, scroll_top)
+        elif intent == "down":
+            cursor = (cursor + 1) % len(apps)
+            if cursor >= scroll_top + _MAX_VISIBLE:
+                scroll_top = cursor - _MAX_VISIBLE + 1
+            elif cursor < scroll_top:
+                # Wrapped from last item to first — show the top.
+                scroll_top = 0
+            _draw_chrome(apps, cursor, scroll_top)
+        elif intent == "launch":
+            _, mod_name = apps[cursor]
+            # Free the open clip: BLE apps need that heap.
+            if _player is not None:
+                _player.close()
+            _launch(mod_name)
+            # Only the error path returns here: redraw the menu.
+            _draw_chrome(apps, cursor, scroll_top)
+            # Debounce so the user's release of Enter doesn't re-fire.
+            time.sleep_ms(300)
+
+        if _player is not None:
+            _player.tick()
+
+        time.sleep_ms(40)
+
+
+# UIFlow's boot.py invokes us by running this file rather than
+# calling a function. The previous if/else with both arms calling
+# main() was self-cancelling — the comment claimed the guard
+# protected against import-time auto-run, but the else branch
+# defeated that. Run bare; that's what we actually want.
+main()

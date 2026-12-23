@@ -1,0 +1,96 @@
+{
+  "description": "Send session status to the Cardputer buddy. Does nothing unless its bridge is running.",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "async": true
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -S \"$HOME/.claude-buddy/bridge.sock\" ] || exit 0; exec python3 \"${CLAUDE_PLUGIN_ROOT}/skills/cardputer-buddy/scripts/buddy_hook.py\"",
+            "timeout": 120
+          }
+        ]
+      }
+    ]
+  }
+}

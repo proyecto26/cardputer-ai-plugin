@@ -1,0 +1,24 @@
+{
+  "name": "cardputer-ai-plugin",
+  "version": "0.1.0",
+  "description": "Set up an M5Stack Cardputer from your AI agent and turn it into a buddy for Claude Code: flash and install the app bundle over USB, show what the session is doing with an animated pet over Bluetooth, optionally answer permission prompts on its keyboard, and write your own MicroPython apps.",
+  "author": {
+    "name": "Proyecto 26",
+    "url": "https://github.com/proyecto26"
+  },
+  "homepage": "https://github.com/proyecto26/cardputer-ai-plugin",
+  "repository": "https://github.com/proyecto26/cardputer-ai-plugin",
+  "license": "Apache-2.0",
+  "keywords": [
+    "cardputer",
+    "cardputer-adv",
+    "m5stack",
+    "esp32",
+    "micropython",
+    "uiflow",
+    "claude-code",
+    "hooks",
+    "bluetooth",
+    "hardware"
+  ]
+}

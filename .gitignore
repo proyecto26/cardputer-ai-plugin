@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Never publish: saved WiFi, and clips made from your own (or someone else's) art
+wifi_secrets.py
+custom_*.bin
+clawd_*.bin
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Agent state
+.claude/
+.remember/

@@ -1,0 +1,6 @@
+# pyserial is bundled under scripts/vendor/ (BSD-3-Clause).
+#
+# esptool is GPLv2+ and is NOT bundled: onboard.py offers to install it on
+# first run when it is missing. To install it yourself:
+#   python3 -m pip install --user -r requirements.txt
+esptool>=4.11
