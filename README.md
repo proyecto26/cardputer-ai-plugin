@@ -193,7 +193,6 @@ Anthropic's Clawd mascot is not included.
 - [moremas/build-with-claude](https://github.com/moremas/build-with-claude) — the original installer, launcher and Claude Buddy app
 - [UIFlow 2.0](https://github.com/m5stack/uiflow-micropython) — M5Stack's MicroPython firmware
 - [bleak](https://github.com/hbldh/bleak), [pyserial](https://github.com/pyserial/pyserial) and [esptool](https://github.com/espressif/esptool)
-- [Open Notify](http://open-notify.org/) — ISS position
 
 ## Happy vibe coding 💯
 Made with ❤️ by [Proyecto 26](https://proyecto26.com) - Changing the world with small contributions.
