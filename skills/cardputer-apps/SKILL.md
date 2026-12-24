@@ -26,8 +26,8 @@ restart.
 
 1. Look at the closest app in `../cardputer-setup/device/apps/`: `hello_cardputer.py` (keys, screen,
    sound), `snake.py` (game loop), `gps_hello.py` (serial hardware).
-2. Test pure logic on the computer; stub `M5` and `machine` as `tests/check_sat_globe.py` in this
-   plugin's repository does.
+2. Test pure logic on the computer with `M5` and `machine` stubbed. Example of a large app with tests:
+   https://github.com/proyecto26/cardputer-sat-globe (`tests/test_sat_globe.py`).
 3. `push`, open the app on the device, and read `log` for tracebacks.
 4. You cannot see the screen. Ask the user for a photo or a description before saying that a layout
    works.

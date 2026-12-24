@@ -58,8 +58,8 @@ class Clips(unittest.TestCase):
 class Bundle(unittest.TestCase):
     def test_plan_ships_compiled_modules_instead_of_sources(self):
         dests = [d for _, d in install_apps._plan_uploads(str(DEVICE))]
-        self.assertIn("/flash/sat_globe_app.mpy", dests)
-        self.assertNotIn("/flash/sat_globe_app.py", dests)
+        self.assertIn("/flash/buddy_ble.mpy", dests)
+        self.assertNotIn("/flash/buddy_ble.py", dests)
         self.assertIn("/flash/pet_wave.bin", dests)
         self.assertIn("/flash/apps/claude_buddy.py", dests)
         self.assertEqual(len(dests), len(set(dests)))
@@ -76,10 +76,6 @@ class Bundle(unittest.TestCase):
         src = (DEVICE / "wifi_setup.py").read_text(encoding="utf-8")
         self.assertIn('SSID = ""\nPASSWORD = ""\n', src)
         self.assertFalse((DEVICE / "wifi_secrets.py").exists())
-
-    def test_sat_globe_maths(self):
-        r = subprocess.run([sys.executable, "-B", str(ROOT / "tests" / "check_sat_globe.py")], capture_output=True, text=True)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
 
 class Privacy(unittest.TestCase):

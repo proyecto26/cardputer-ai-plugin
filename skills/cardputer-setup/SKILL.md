@@ -1,6 +1,6 @@
 ---
 name: cardputer-setup
-description: Set up an M5Stack Cardputer or Cardputer-Adv over USB - flash UIFlow 2.0 firmware, install the buddy app bundle (launcher, Claude Buddy, Sat Globe, GPS, Snake), refresh those apps on a device that is already set up, or save a WiFi network on it. Use when the user plugs in a Cardputer or another M5Stack ESP32 board, says "install the buddy", "set up / provision / flash / reset my Cardputer", "same for this other one", "update the apps on it", "connect the Cardputer to my WiFi", or when the device is frozen, boot-loops or shows UIFlow's pairing screen. To run the Claude Code link afterwards use cardputer-buddy; to write new apps use cardputer-apps.
+description: Set up an M5Stack Cardputer or Cardputer-Adv over USB - flash UIFlow 2.0 firmware, install the buddy app bundle (launcher, Claude Buddy, GPS, Snake), refresh those apps on a device that is already set up, or save a WiFi network on it. Use when the user plugs in a Cardputer or another M5Stack ESP32 board, says "install the buddy", "set up / provision / flash / reset my Cardputer", "same for this other one", "update the apps on it", "connect the Cardputer to my WiFi", or when the device is frozen, boot-loops or shows UIFlow's pairing screen. To run the Claude Code link afterwards use cardputer-buddy; to write new apps use cardputer-apps.
 ---
 
 # Cardputer setup
@@ -67,7 +67,7 @@ exit key. To go back to UIFlow, delete `/flash/main.py` and restart.
 `set_wifi.py` asks for the password without showing it. If you run it for the user, pass it in the
 `CARDPUTER_WIFI_PASSWORD` environment variable, not as an argument, and do not write it to any file on
 the computer. It is stored **in plain text** on the device: anyone who has the Cardputer can read it.
-Only 2.4 GHz networks work. The buddy itself does not need WiFi; Sat Globe's ISS tracking does.
+Only 2.4 GHz networks work. The bundled apps do not need WiFi; it is there for apps that do.
 
 ## When something fails
 

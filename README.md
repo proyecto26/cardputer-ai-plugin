@@ -75,10 +75,12 @@ Or call the skills directly:
 |---|---|
 | **Claude Buddy** | Working, needs you, done and winner modes, with animations and sounds, across all your open sessions. |
 | **Approve from the device** | Optional: answer permission prompts with Y / N on the Cardputer's keyboard, with signed answers. |
-| **Sat Globe** | The GPS satellites you receive, around a rotating globe, and the live position of the ISS. Uses the Cap LoRa-1262's GPS. |
 | **More apps** | GPS Hello, Snake, a keyboard and screen demo, and a gallery of the animations. |
 | **Your own pet** | Convert your GIFs, videos or animated SVGs into clips that replace the bundled ones. |
 | **Your own apps** | One tool to upload, run and read logs over USB, plus notes on the limits of the hardware. |
+
+**Another app to try:** [Sat Globe](https://github.com/proyecto26/cardputer-sat-globe) shows the GPS satellites you receive and the ISS around a
+rotating globe. It needs the Cap LoRa-1262 and has its own install steps.
 
 ## How it works
 

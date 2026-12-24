@@ -9,7 +9,7 @@ First version, based on the Apache-2.0 [m5stack bundle](https://github.com/morem
 - `cardputer-buddy`: Bluetooth bridge between Claude Code and the Claude Buddy app, with
   `buddy.py start / stop / status / demo / logs`, plugin hooks, and optional Y / N approvals signed with a key shared over USB (`buddy.py pair`).
 - `cardputer-apps`: `cardputer.py` (list, push, pull, run, log, remove, reset) and `build_mpy.py`.
-- Apps: Sat Globe (GPS satellites and the ISS around a globe), GPS Hello, Pet Gallery.
+- Apps: GPS Hello, Pet Gallery.
 - An original animated pet, and `gen_clips.py` to use your own art instead.
 
 ### Changed from the original bundle
